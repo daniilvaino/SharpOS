@@ -11,7 +11,11 @@
 <Project>
   <!-- SharpLibm (../SharpLibm, submodule): the C math library in C# that
        System.Math / MathF and the `%` helpers sit on (step198). Its sources
-       compile into each image; ILC keeps only the functions used. -->
+       compile into each image; ILC keeps only the functions used. Internal:
+       std is System.Private.CoreLib, and Libm is not part of its surface. -->
+  <PropertyGroup>
+    <SharpLibmInternal>true</SharpLibmInternal>
+  </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)..\SharpLibm\SharpLibm.props" />
 
   <!-- TurboXml (vendor/TurboXml, BSD-2-Clause): SAX XML parsing on both tiers. -->

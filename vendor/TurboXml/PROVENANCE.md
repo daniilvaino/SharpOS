@@ -1,7 +1,9 @@
 ﻿# TurboXml — vendored cut
 
-**Upstream:** https://github.com/xoofx/TurboXml (snapshot 2026-08-21)
-**Version:** 2.1.0 — main on the snapshot date is the tag's commit `191fa69e89` (step229).
+**Upstream:** https://github.com/xoofx/TurboXml
+**Version:** 2.2.0 — tag commit `bfc2532551` (2026-12-19), taken in step256 as
+the upstream diff 2.1.0→2.2.0 over the cut below; first taken at 2.1.0
+(`191fa69e89`, step229).
 **License:** BSD-2-Clause (see [LICENSE](LICENSE)) — © Alexandre Mutel
 **Purpose:** XML parsing in std, both tiers. First consumer — reading the
 application manifest out of a PE image's resources, so an app's ABI record
@@ -17,6 +19,7 @@ before the app runs, on a path where allocating is a cost and a risk both.
 ```
 TurboXml/ICharProvider.cs        the source-of-characters seam
 TurboXml/IXmlReadHandler.cs      the callback interface
+TurboXml/SpanRange.cs            range test for vector loads (2.2.0)
 TurboXml/StringCharProvider.cs   characters from a string
 TurboXml/XmlChar.cs              character classification
 TurboXml/XmlChar.Generated.cs    its tables (generated upstream)
@@ -33,6 +36,13 @@ TurboXml/XmlThrowHelper.cs       error reporting
 - `TurboXml.csproj` — the sources are compiled into every image through
   `TurboXml.props`, which `std-no-runtime/Std.props` imports: part of std on
   both tiers, the kernel and apps.
+
+## What std gained for 2.2.0
+
+`MemoryExtensions.ContainsAnyExcept` with two values, three values and a span
+of values (the parser's `RejectFragments` check), as BCL. The character
+reference path keeps its `Rune` cut (below the `SharpOS cut:` there) and takes
+2.2.0's `[WFC: Legal Character]` check by hand.
 
 ## Not cut: the SIMD paths
 

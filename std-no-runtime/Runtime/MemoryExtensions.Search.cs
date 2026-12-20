@@ -128,6 +128,25 @@ namespace System
         public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>
             => IndexOfAnyExcept(span, value) >= 0;
 
+        // The other overloads, as BCL (step256, TurboXml 2.2.0): IndexOfAnyExcept >= 0.
+        public static bool ContainsAnyExcept<T>(this Span<T> span, T value0, T value1) where T : IEquatable<T>
+            => IndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1) >= 0;
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, T value0, T value1) where T : IEquatable<T>
+            => IndexOfAnyExcept(span, value0, value1) >= 0;
+
+        public static bool ContainsAnyExcept<T>(this Span<T> span, T value0, T value1, T value2) where T : IEquatable<T>
+            => IndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1, value2) >= 0;
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T>
+            => IndexOfAnyExcept(span, value0, value1, value2) >= 0;
+
+        public static bool ContainsAnyExcept<T>(this Span<T> span, ReadOnlySpan<T> values) where T : IEquatable<T>
+            => IndexOfAnyExcept((ReadOnlySpan<T>)span, values) >= 0;
+
+        public static bool ContainsAnyExcept<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> values) where T : IEquatable<T>
+            => IndexOfAnyExcept(span, values) >= 0;
+
         public static int LastIndexOfAnyExcept<T>(this Span<T> span, T value) where T : IEquatable<T>
             => LastIndexOfAnyExcept((ReadOnlySpan<T>)span, value);
 

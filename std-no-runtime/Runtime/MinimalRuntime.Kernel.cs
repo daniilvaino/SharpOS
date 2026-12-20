@@ -631,6 +631,22 @@ namespace System
     public class AppContext
     {
         public static void SetData(string s, object o) { }
+
+        // No runtimeconfig, so no switch and no data is ever set: the caller
+        // takes its default, as BCL does for an unknown name. Twin of the
+        // app SDK's copy.
+        public static bool TryGetSwitch(string switchName, out bool isEnabled)
+        {
+            if (switchName == null) throw new ArgumentNullException(nameof(switchName));
+            isEnabled = false;
+            return false;
+        }
+
+        public static object? GetData(string name)
+        {
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            return null;
+        }
     }
 
     namespace Runtime.CompilerServices

@@ -87,6 +87,7 @@ namespace System
         internal const string Format_RepeatDateTimePattern = "DateTime pattern '{0}' appears more than once with different values.";
         internal const string Format_UTCOutOfRange = "The UTC representation of the date '{0}' falls outside the year range 1-9999.";
         internal const string Format_UnknownDateTimeWord = "The string '{0}' was not recognized as a valid DateTime. There is an unknown word starting at index '{1}'.";
+        internal const string InvalidOperation_DateTimeParsing = "Internal Error in DateTime and Calendar operations.";
         internal const string InvalidOperation_TimeProviderNullLocalTimeZone = "The operation cannot be performed when TimeProvider.LocalTimeZone is null.";
         internal const string Overflow_Duration = "The duration cannot be returned for TimeSpan.MinValue because the absolute value of TimeSpan.MinValue exceeds the value of TimeSpan.MaxValue.";
         internal const string Overflow_NegateTwosCompNum = "Negating the minimum value of a twos complement number is invalid.";

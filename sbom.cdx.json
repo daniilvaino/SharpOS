@@ -31,8 +31,8 @@
         {
           "type": "application",
           "name": "Microsoft.DotNet.ILCompiler",
-          "version": "8.0.27",
-          "purl": "pkg:nuget/Microsoft.DotNet.ILCompiler@8.0.27",
+          "version": "8.0.34",
+          "purl": "pkg:nuget/Microsoft.DotNet.ILCompiler@8.0.34",
           "licenses": [
             {
               "license": {
@@ -131,7 +131,7 @@
       "type": "framework",
       "bom-ref": "dotnet-runtime-sharpos",
       "name": "dotnet-runtime-sharpos",
-      "version": "10.0.8+sharpos.47abec00",
+      "version": "10.0.8+sharpos.fe008d9f",
       "description": "Fork of dotnet/runtime: CoreCLR linked statically into the kernel (hosted tier) and the libraries of the hosted runtime on the ESP.",
       "licenses": [
         {
@@ -157,11 +157,11 @@
         ],
         "commits": [
           {
-            "uid": "47abec00311f27dd9b1f084def6b8061ef5cd8f7",
-            "url": "https://github.com/daniilvaino/dotnet-runtime-sharpos/commit/47abec00311f27dd9b1f084def6b8061ef5cd8f7"
+            "uid": "fe008d9f4280e19cf38a0774a66032beea420c4a",
+            "url": "https://github.com/daniilvaino/dotnet-runtime-sharpos/commit/fe008d9f4280e19cf38a0774a66032beea420c4a"
           }
         ],
-        "notes": "Tag v10.0.8 plus 40 commits: upstream servicing cherry-picks and the SharpOS PAL (TARGET_SHARPOS)."
+        "notes": "Tag v10.0.8 plus 54 commits: upstream servicing cherry-picks and the SharpOS PAL (TARGET_SHARPOS)."
       },
       "properties": [
         {
@@ -182,7 +182,7 @@
         }
       ],
       "pedigree": {
-        "notes": "Copied file by file and cut; not a build of the upstream assembly. std-no-runtime/Runtime/Intrinsics/Vector128.cs and Vector256.cs carry a Stack Overflow snippet (CC BY-SA 4.0), as upstream. Notices: std-no-runtime/THIRD-PARTY-NOTICES-dotnet-runtime.TXT."
+        "notes": "Copied file by file and cut; not a build of the upstream assembly. Servicing fixes taken on top: DateTimeParse.cs (v8.0.32), ConcurrentQueueSegment.cs (v10.0.13, not backported to 8.0).std-no-runtime/Runtime/Intrinsics/Vector128.cs and Vector256.cs carry a Stack Overflow snippet (CC BY-SA 4.0), as upstream. Notices: std-no-runtime/THIRD-PARTY-NOTICES-dotnet-runtime.TXT."
       },
       "properties": [
         {
@@ -200,7 +200,7 @@
     {
       "type": "library",
       "name": "System.Text.Json",
-      "version": "10.0.8",
+      "version": "10.0.16",
       "licenses": [
         {
           "license": {
@@ -208,16 +208,16 @@
           }
         }
       ],
-      "purl": "pkg:nuget/System.Text.Json@10.0.8",
+      "purl": "pkg:nuget/System.Text.Json@10.0.16",
       "pedigree": {
         "ancestors": [
           {
             "type": "framework",
             "name": "dotnet-runtime-sharpos",
-            "purl": "pkg:github/daniilvaino/dotnet-runtime-sharpos@47abec00311f27dd9b1f084def6b8061ef5cd8f7"
+            "purl": "pkg:github/daniilvaino/dotnet-runtime-sharpos@fe008d9f4280e19cf38a0774a66032beea420c4a"
           }
         ],
-        "notes": "Every .NETCoreApp compile item of the library; cuts in std-no-runtime/Text/Json/README.md."
+        "notes": "Every .NETCoreApp compile item of the library, from the fork at v10.0.8 plus the one source change up to v10.0.16 (Serialization/Metadata/PropertyRef.cs, v10.0.13); cuts in std-no-runtime/Text/Json/README.md."
       },
       "properties": [
         {
@@ -229,7 +229,7 @@
     {
       "type": "library",
       "name": "System.Text.Encodings.Web",
-      "version": "10.0.8",
+      "version": "10.0.16",
       "licenses": [
         {
           "license": {
@@ -237,9 +237,9 @@
           }
         }
       ],
-      "purl": "pkg:nuget/System.Text.Encodings.Web@10.0.8",
+      "purl": "pkg:nuget/System.Text.Encodings.Web@10.0.16",
       "pedigree": {
-        "notes": "From dotnet-runtime-sharpos; cuts in std-no-runtime/Text/Json/README.md."
+        "notes": "From dotnet-runtime-sharpos (v10.0.8; the library's sources are the same at v10.0.16); cuts in std-no-runtime/Text/Json/README.md."
       },
       "properties": [
         {
@@ -251,7 +251,7 @@
     {
       "type": "library",
       "name": "System.IO.Pipelines",
-      "version": "10.0.8",
+      "version": "10.0.16",
       "licenses": [
         {
           "license": {
@@ -259,9 +259,9 @@
           }
         }
       ],
-      "purl": "pkg:nuget/System.IO.Pipelines@10.0.8",
+      "purl": "pkg:nuget/System.IO.Pipelines@10.0.16",
       "pedigree": {
-        "notes": "From dotnet-runtime-sharpos; cuts in std-no-runtime/Text/Json/README.md."
+        "notes": "From dotnet-runtime-sharpos (v10.0.8; the library's sources are the same at v10.0.16); cuts in std-no-runtime/Text/Json/README.md."
       },
       "properties": [
         {
@@ -273,7 +273,7 @@
     {
       "type": "library",
       "name": "System.Text.RegularExpressions",
-      "version": "10.0.8",
+      "version": "10.0.16",
       "description": "Interpreter and NonBacktracking engine; part of the shared framework upstream, no package of its own.",
       "licenses": [
         {
@@ -283,7 +283,7 @@
         }
       ],
       "pedigree": {
-        "notes": "From dotnet-runtime-sharpos; cuts in std-no-runtime/Text/RegularExpressions/README.md."
+        "notes": "From dotnet-runtime-sharpos (v10.0.8; the library's sources are the same at v10.0.16); cuts in std-no-runtime/Text/RegularExpressions/README.md."
       },
       "properties": [
         {
@@ -301,7 +301,7 @@
     {
       "type": "library",
       "name": "System.Private.Xml",
-      "version": "10.0.8",
+      "version": "10.0.16",
       "description": "XmlReader and XmlConvert; part of the shared framework upstream, no package of its own.",
       "licenses": [
         {
@@ -311,7 +311,7 @@
         }
       ],
       "pedigree": {
-        "notes": "From dotnet-runtime-sharpos; reader only (no DTD, validation, XmlWriter, async); cuts in std-no-runtime/Xml/README.md."
+        "notes": "From dotnet-runtime-sharpos (v10.0.8) plus the reader's fixes up to v10.0.16 (XmlTextReaderImpl, XmlTextReaderImplHelpers, LocalAppContextSwitches); reader only (no DTD, validation, XmlWriter, async); cuts in std-no-runtime/Xml/README.md."
       },
       "properties": [
         {
@@ -329,7 +329,7 @@
     {
       "type": "library",
       "name": "System.Collections.Immutable",
-      "version": "10.0.8",
+      "version": "10.0.16",
       "description": "ImmutableStack<T> only.",
       "licenses": [
         {
@@ -339,7 +339,7 @@
         }
       ],
       "pedigree": {
-        "notes": "From dotnet-runtime-sharpos; [DebuggerTypeProxy] cut; std-no-runtime/Collections/Immutable/Immutable.SharpOS.cs."
+        "notes": "From dotnet-runtime-sharpos (v10.0.8; the library's sources are the same at v10.0.16); [DebuggerTypeProxy] cut; std-no-runtime/Collections/Immutable/Immutable.SharpOS.cs."
       },
       "properties": [
         {
@@ -373,6 +373,90 @@
         {
           "name": "sharpos:where",
           "value": "std-no-runtime/Text/CodePages/"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dotnet/runtime"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "System.Formats.Cbor",
+      "version": "8.0.34",
+      "description": "CborReader and CborWriter, from the runtime tree at v8.0.27 with the library's source changes up to v8.0.34 (reader maximum depth, Marvin hash of map keys).",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "pedigree": {
+        "notes": "Half, BigInteger, decimal and DateTimeOffset members cut: header of std-no-runtime/Formats/Cbor/CborReader.cs."
+      },
+      "properties": [
+        {
+          "name": "sharpos:where",
+          "value": "std-no-runtime/Formats/Cbor/ (std, both tiers)"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dotnet/runtime"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "System.Formats.Tar",
+      "version": "8.0.27",
+      "description": "TarReader, TarWriter, TarFile, from the runtime tree at v8.0.27; part of the shared framework upstream, no package of its own.",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "pedigree": {
+        "notes": "The symlink-resolution fixes of v8.0.28-v8.0.32 not taken: FAT has no symbolic links, so the escape they close cannot form (header of std-no-runtime/Formats/Tar/TarEntry.cs). Cuts marked SharpOS cut: in each file."
+      },
+      "properties": [
+        {
+          "name": "sharpos:where",
+          "value": "std-no-runtime/Formats/Tar/ (apps)"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dotnet/runtime"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "System.IO.Compression",
+      "version": "8.0.27",
+      "description": "DeflateStream, GZipStream, ZLibStream, ZipArchive, ZipFile, from the runtime tree at v8.0.27 (the sources are the same at v8.0.34); native zlib replaced by SharpCompress's managed one.",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "pedigree": {
+        "notes": "Seven Interop.ZLib functions over SharpCompress (Interop.ZLib.SharpCompress.cs); done/step223.md."
+      },
+      "properties": [
+        {
+          "name": "sharpos:where",
+          "value": "std-no-runtime/IO/Compression/ (apps, through SharpCompress.props)"
         }
       ],
       "externalReferences": [
@@ -772,7 +856,7 @@
     {
       "type": "library",
       "name": "TurboXml",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "supplier": {
         "name": "Alexandre Mutel"
       },
@@ -783,7 +867,7 @@
           }
         }
       ],
-      "purl": "pkg:nuget/TurboXml@2.1.0",
+      "purl": "pkg:nuget/TurboXml@2.2.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -793,10 +877,10 @@
       "pedigree": {
         "commits": [
           {
-            "uid": "191fa69e89"
+            "uid": "bfc2532551"
           }
         ],
-        "notes": "main snapshot 2026-08-21 = tag 2.1.0."
+        "notes": "Tag 2.2.0 (2026-12-19), taken as the upstream diff 2.1.0->2.2.0 over the cut; vendor/TurboXml/PROVENANCE.md."
       },
       "properties": [
         {
@@ -1014,7 +1098,7 @@
     {
       "type": "library",
       "name": "SharpLibm",
-      "version": "dd70337b36b3280677c397a3b56b5915476d9b07",
+      "version": "e868b40420b5a45f08443b0214f98587bc18500a",
       "licenses": [
         {
           "license": {

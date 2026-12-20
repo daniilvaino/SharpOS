@@ -45,6 +45,7 @@ namespace System.Formats.Cbor
         public const string Cbor_Reader_InvalidDecimalEncoding = "Not a valid tagged decimal encoding.";
         public const string Cbor_Reader_InvalidUnixTimeEncoding = "Not a valid tagged unix time encoding.";
         public const string Cbor_Reader_IsAtRootContext = "CBOR reader is already at the root data item context.";
+        public const string Cbor_Reader_MaximumDepthExceeded = "The depth of the CBOR data exceeded the maximum allowed depth of {0}.";
         public const string Cbor_Reader_MajorTypeMismatch = "Cannot perform the requested operation, the next CBOR data item is of major type '{0}'.";
         public const string Cbor_Reader_NoMoreDataItemsToRead = "No more CBOR data items to read in the current context.";
         public const string Cbor_Reader_NotABooleanEncoding = "CBOR simple value does not encode a boolean value.";

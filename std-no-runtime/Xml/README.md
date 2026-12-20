@@ -4,6 +4,9 @@
 `src/libraries/System.Private.Xml/src` — the reader's files under `System/Xml`
 and `System/Xml/Core`, paths kept, plus the few `Schema`/`XPath` types they name
 (`XmlSeverityType`, `XmlTypeCode`, `XPathNodeType`, `XsdDateTime`, `XsdDuration`).
+**Servicing:** the reader's fixes of 10.0.9–10.0.16 taken (attribute buffer
+invalidation, duplicate-attribute check by hash set; `XPathNodeInfoAtom` and
+the async reader are not ported).
 **License:** MIT, © .NET Foundation and Contributors.
 **Taken by:** `Xml.props` beside this file, app tier; it brings `Regex.props`
 (`XmlConvert.EncodeName`/`DecodeName` are `[GeneratedRegex]`, as upstream).
@@ -30,7 +33,7 @@ and the rest of the pull API; the file resolver (`XmlResolver.FileSystemResolver
 | `XmlReader.ReadContentAs(Type)` | `XmlUntypedConverter` → a converter over `XmlConvert` for the CLR primitives, `DateTime(Offset)`, `TimeSpan`, `Guid`, `byte[]` (base64) | `XmlValueConverter` is bound to the XML Schema type system |
 | Async | `ReadAsync` and the rest (`XmlReaderAsync.cs`, `XmlTextReaderImplAsync.cs`), `XmlAsyncCheckReader` | not ported yet |
 | Binary XML | `XmlSqlBinaryReader` (0xDF 0xFF streams read as text and fail) | SQL Server's format |
-| Resolving | `XmlUrlResolver`, `XmlResolver.Credentials`; the default resolver is the file one | no networking; `LocalAppContextSwitches` cut (their defaults kept) |
+| Resolving | `XmlUrlResolver`, `XmlResolver.Credentials`; the default resolver is the file one | no networking; `LocalAppContextSwitches` holds only the switch the reader names (`DisableOptimizedXmlTextReaderAttributeBufferInvalidation`), the rest are cut with their defaults kept |
 | `XmlException`, `XmlConvert` | serialization; `XmlSchemaException` → `XmlException` with the same text | no legacy formatter; no schema types |
 
 ## Changed

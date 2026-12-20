@@ -1,5 +1,10 @@
 // Ported from dotnet/runtime v8.0 (gc-experiment/dotnet-runtime-8.0),
 //   src/libraries/System.Formats.Tar/src/System/Formats/Tar/TarEntry.cs (MIT); cuts marked in place (SharpOS cut:).
+// SharpOS cut: the symlink-resolution fixes of v8.0.28–v8.0.32 (links that
+//   escape the destination through links made by earlier entries; deferred
+//   ".." links keyed by FileId). The chain needs a symlink on disk, and FAT
+//   has none: CreateAsSymbolicLink throws, a hard link is a copy, and both
+//   targets are still confined to the destination lexically, as in v8.0.27.
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 

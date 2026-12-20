@@ -111,6 +111,16 @@ Ctrl+C — сигнал владельцу терминала, `CancelKeyPress`,
 - Нет `CreateProcessW`, `BCryptHash`, `K32GetProcessMemoryInfo`, `msvcrt`;
   даты файлов 1601.
 - Пути: Unix по умолчанию.
+- Форк на 10.0.8, PowerShell 7.6.5: известные CVE рантайма до 10.0.16 (JSON,
+  CBOR, ZIP) и в PowerShell до 7.6.11. Ребейз форка на v10.0.16 и PowerShell
+  7.6.11 — или строкой в limits, если не успеваем.
+
+## SharpLibm в std, апстримы
+
+Сделано — `done/step256.md`: `SharpLibm.Libm` internal в std
+(`SharpLibmInternal`); сервисные исправления dotnet в портах std (CBOR,
+`DateTimeParse`, `ConcurrentQueueSegment`, STJ, Xml), ILC 8.0.34, TurboXml
+2.2.0, SBOM. Раздел закрыт.
 
 ## 12. Батарея и стенд
 

@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -33,19 +34,37 @@ internal ref struct XmlParserInternal
     private bool _isInProlog;
     private bool _hasDocumentTypeDeclaration;
     private readonly bool _ignoreDtd;
+    private readonly bool _rejectFragments;
+    private bool _hasRootElement;
 
     private char[] _buffer;
     private int _length;
     private int _lastNameStackIndex;
+
+    // For a string input, the content in progress when it is long and the same as in the input: the input from _sliceStart
+    // to _sliceEnd, then the buffer from _sliceBufferStart (see StartOrExtendSlice). Else _sliceEnd is NoSlice or ContentChanged.
+    private int _sliceStart;
+    private int _sliceEnd;
+    private int _sliceBufferStart;
+
+    private const int NoSlice = -1;
+    private const int ContentChanged = -2;
+
+    /// <summary>
+    /// The length from which a content of a string input can be a slice of the input instead of a copy in the buffer.
+    /// </summary>
+    internal const int MinSliceLength = 8 * 1024;
 
     public XmlParserInternal(ref THandler handler, ref TCharProvider stream, XmlParserOptions options)
     {
         _handler = ref handler;
         _stream = ref stream;
         _buffer = ArrayPool<char>.Shared.Rent(128);
+        _sliceEnd = NoSlice;
         _column = -1;
         _isInProlog = true;
         _ignoreDtd = options.IgnoreDtd;
+        _rejectFragments = options.RejectFragments;
     }
 
     public void Dispose()
@@ -83,18 +102,28 @@ internal ref struct XmlParserInternal
                     test |= Vector128.GreaterThanOrEqual(data, Vector128.Create((ushort)XmlChar.HIGH_SURROGATE_START));
                     test |= Vector128.Equals(data, Vector128.Create((ushort)'&'));
                     test |= Vector128.Equals(data, Vector128.Create((ushort)'<'));
+                    test |= Vector128.Equals(data, Vector128.Create((ushort)']'));
                     if (test != Vector128<ushort>.Zero)
                     {
                         break;
                     }
 
-                    AppendCharacters(data);
+                    AppendContent(data);
                     _stream.Advance(Vector128<ushort>.Count);
                     _column += Vector128<ushort>.Count;
+
+                    // Track the prolog as the scalar path does. The block has no control character,
+                    // so it is whitespace only when all its characters are spaces.
+                    _xmlParsingBody = true;
+                    if (data != Vector128.Create((ushort)' '))
+                    {
+                        _isInProlog = false;
+                    }
                 }
             }
 
-            if (!TryReadNext(out var c))
+            char c = default;
+            if (!TryReadNext(ref c))
             {
                 break;
             }
@@ -119,6 +148,10 @@ internal ref struct XmlParserInternal
                         }
                         else if (c == '[')
                         {
+                            // Report the section at its '<', two characters before the '['
+                            if (_rejectFragments && !HasElementsInStack)
+                                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, _line, _column - 2);
+
                             _isInProlog = false;
                             ParseCData();
                         }
@@ -147,36 +180,73 @@ internal ref struct XmlParserInternal
 
                     break;
                 case '&':
+                    // [27] Misc ::= Comment | PI | S, so a reference is not allowed outside the root element
+                    if (_rejectFragments && !HasElementsInStack)
+                        ThrowReferenceOutsideRootElement();
+
                     _xmlParsingBody = true;
                     _isInProlog = false;
                     ParseEntity(ref c);
                     break;
 
+                case ']':
+                    // [14] CharData ::= [^<&]* - ([^<&]* ']]>' [^<&]*)
+                    _xmlParsingBody = true;
+                    _isInProlog = false;
+                    AppendContent(c);
+
+                    if (!TryReadNext(ref c))
+                    {
+                        goto EndOfStream;
+                    }
+
+                    if (c != ']')
+                    {
+                        goto ProcessNextChar;
+                    }
+
+                    do
+                    {
+                        AppendContent(c);
+                        if (!TryReadNext(ref c))
+                        {
+                            goto EndOfStream;
+                        }
+                    } while (c == ']');
+
+                    if (c == '>')
+                    {
+                        XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidCDATAEndInText, _line, _column - 2);
+                    }
+
+                    goto ProcessNextChar;
+
                 case '\n':
                     _xmlParsingBody = true;
                     _line++;
                     _column = -1;
-                    AppendCharacter(c);
+                    AppendContent(c);
                     break;
 
                 case '\r':
                     _xmlParsingBody = true;
-                    AppendCharacter(c);
+                    // As per the XML spec, we need to normalize \r and \r\n to \n
+                    MarkContentChanged();
+                    AppendContent('\n');
+                    _line++;
+                    _column = -1;
 
-                    if (!TryReadNext(out c))
+                    if (!TryReadNext(ref c))
                     {
-                        return;
+                        goto EndOfStream;
                     }
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
-                        AppendCharacter(c);
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
 
@@ -191,14 +261,14 @@ internal ref struct XmlParserInternal
 
                     if (XmlChar.IsChar(c))
                     {
-                        AppendCharacter(c);
+                        AppendContent(c);
                     }
                     else
                     {
                         if (char.IsHighSurrogate(c))
                         {
-                            AppendCharacter(c);
-                            AppendCharacter(ReadLowSurrogate());
+                            AppendContent(c);
+                            AppendContent(ReadLowSurrogate());
                         }
                         else
                         {
@@ -210,12 +280,18 @@ internal ref struct XmlParserInternal
             }
         }
 
+    EndOfStream:
         FlushCharacterBuffer();
 
         // Flush any errors of opened tags
         if (HasElementsInStack)
         {
             CheckLastClosingElements();
+        }
+        else if (_rejectFragments && !_hasRootElement)
+        {
+            // [1] document ::= prolog element Misc*
+            ThrowInvalidXml(XmlThrow.InvalidMissingRootElement);
         }
     }
 
@@ -238,7 +314,7 @@ internal ref struct XmlParserInternal
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<char> GetTextSpan(int index)
     {
-        return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), index), _length - index);
+        return _buffer.AsSpan(index, _length - index);
     }
 
     private void ParseBeginTag(char c)
@@ -252,11 +328,20 @@ internal ref struct XmlParserInternal
         if (!TryParseName(ref c))
             XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidBeginTag, line, column);
 
-        var name = GetTextSpan(startNameIndex);
-        AppendInt(name.Length);
+        if (_rejectFragments && !HasElementsInStack)
+        {
+            if (_hasRootElement)
+                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidSecondRootElement, line, column);
+
+            _hasRootElement = true;
+        }
+
+        // Appending the length can grow the buffer and return the previous one to the pool: take the name afterwards
+        var nameLength = _length - startNameIndex;
+        AppendInt(nameLength);
         _lastNameStackIndex = _length;
 
-        _handler.OnBeginTag(name, line, column);
+        _handler.OnBeginTag(_buffer.AsSpan(startNameIndex, nameLength), line, column);
 
         while (true)
         {
@@ -326,7 +411,7 @@ internal ref struct XmlParserInternal
             }
         }
 
-        while (TryReadNext(out c))
+        while (TryReadNext(ref c))
         {
             if (XmlChar.IsNameChar(c))
             {
@@ -356,7 +441,7 @@ internal ref struct XmlParserInternal
             ThrowInvalidXml(XmlThrow.InvalidAttributeName);
 
         // We don't clear the buffer after parsing the attribute name as we are going to use it for the attribute value
-        var attributeName = GetTextSpan();
+        var nameLength = _length - _lastNameStackIndex;
 
         SkipSpaces(ref c);
         if (c != '=')
@@ -369,6 +454,8 @@ internal ref struct XmlParserInternal
         int valueColumn = _column;
         var attributeValue = ParseAttributeValue(c);
 
+        // Take the name after the value: a long value can grow the buffer and return the previous one to the pool
+        var attributeName = new ReadOnlySpan<char>(_buffer, _lastNameStackIndex, nameLength);
         _handler.OnAttribute(attributeName, attributeValue, nameLine, nameColumn, valueLine, valueColumn);
         ClearCharacterBuffer();
     }
@@ -401,7 +488,7 @@ internal ref struct XmlParserInternal
                     break;
                 }
 
-                AppendCharacters(data);
+                AppendContent(data, startIndex);
 
                 _stream.Advance(Vector256<ushort>.Count);
                 _column += Vector256<ushort>.Count;
@@ -423,7 +510,7 @@ internal ref struct XmlParserInternal
                     break;
                 }
 
-                AppendCharacters(data);
+                AppendContent(data, startIndex);
 
                 _stream.Advance(Vector128<ushort>.Count);
                 _column += Vector128<ushort>.Count;
@@ -442,25 +529,33 @@ internal ref struct XmlParserInternal
                     ThrowInvalidXml(XmlThrow.InvalidCharacterLessThanInAttributeValue);
                     break;
                 case '&':
+                    // A character reference keeps its character, such as &#xD; or &#x9;
                     ParseEntity(ref c);
                     continue;
 
+                // As per the XML spec, \r\n and \r are normalized to \n (2.11),
+                // then each literal whitespace character of an attribute value is passed as a space (3.3.3)
+                case '\t':
+                    MarkContentChanged();
+                    AppendContent(' ', startIndex);
+                    break;
                 case '\n':
                     _line++;
                     _column = -1;
 
-                    AppendCharacter(c);
+                    MarkContentChanged();
+                    AppendContent(' ', startIndex);
                     break;
                 case '\r':
-                    // As per the XML spec, we need to normalize \r and \r\n to \n
-                    AppendCharacter('\n');
-
-                    c = ReadNext();
+                    MarkContentChanged();
+                    AppendContent(' ', startIndex);
 
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
+
                     if (c != '\n')
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
                     else
@@ -472,16 +567,16 @@ internal ref struct XmlParserInternal
                 default:
                     if (c == startChar)
                     {
-                        return GetTextSpan(startIndex);
+                        return GetContentSpan(startIndex);
                     }
 
-                    AppendCharacter(c);
+                    AppendContent(c, startIndex);
 
                     if (!XmlChar.IsAttrValueChar(c))
                     {
                         if (char.IsHighSurrogate(c))
                         {
-                            AppendCharacter(ReadLowSurrogate());
+                            AppendContent(ReadLowSurrogate(), startIndex);
                         }
                         else
                         {
@@ -493,8 +588,13 @@ internal ref struct XmlParserInternal
         }
     }
 
+    private const int MaxCodePoint = 0x10FFFF;
+
     private void ParseEntity(ref char c)
     {
+        // The content gets the character of the reference, not the reference. It is then in the buffer only.
+        MarkContentChanged();
+
         // Parse EntityName
         c = ReadNext();
         int line = _line;
@@ -512,11 +612,13 @@ internal ref struct XmlParserInternal
                 if (!XmlChar.TryGetHexDigit(c, out charCodePoint))
                     ThrowInvalidXml(XmlThrow.InvalidHexDigit);
 
-                while (TryReadNext(out c))
+                while (TryReadNext(ref c))
                 {
                     if (XmlChar.TryGetHexDigit(c, out int newValue))
                     {
                         charCodePoint = (charCodePoint << 4) + newValue;
+                        if (charCodePoint > MaxCodePoint)
+                            XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidCharacterFound, line, column);
                     }
                     else
                     {
@@ -530,12 +632,14 @@ internal ref struct XmlParserInternal
                 if ((uint)charCodePoint > 9)
                     ThrowInvalidXml(XmlThrow.InvalidDigit);
 
-                while (TryReadNext(out c))
+                while (TryReadNext(ref c))
                 {
                     var d = c - '0';
                     if ((uint)d <= 9)
                     {
                         charCodePoint = charCodePoint * 10 + d;
+                        if (charCodePoint > MaxCodePoint)
+                            XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidCharacterFound, line, column);
                     }
                     else
                     {
@@ -554,6 +658,10 @@ internal ref struct XmlParserInternal
 
             if (c != ';')
                 ThrowInvalidXml(XmlThrow.InvalidCharacterFoundExpectingSemiComma);
+
+            // [WFC: Legal Character] Characters referred to using character references MUST match the production for Char.
+            if (charCodePoint <= char.MaxValue && !XmlChar.IsChar((char)charCodePoint))
+                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidCharacterFound, line, column);
             return;
         }
 
@@ -563,27 +671,27 @@ internal ref struct XmlParserInternal
         switch (c)
         {
             case 'l':
-                if (TryReadNext(out c) && c == 't')
+                if (TryReadNext(ref c) && c == 't')
                 {
                     rc = '<';
                 }
 
                 break;
             case 'g':
-                if (TryReadNext(out c) && c == 't')
+                if (TryReadNext(ref c) && c == 't')
                 {
                     rc = '>';
                 }
 
                 break;
             case 'a':
-                if (TryReadNext(out c))
+                if (TryReadNext(ref c))
                 {
-                    if (c == 'm' && TryReadNext(out c) && c == 'p')
+                    if (c == 'm' && TryReadNext(ref c) && c == 'p')
                     {
                         rc = '&';
                     }
-                    else if (c == 'p' && TryReadNext(out c) && c == 'o' && TryReadNext(out c) && c == 's')
+                    else if (c == 'p' && TryReadNext(ref c) && c == 'o' && TryReadNext(ref c) && c == 's')
                     {
                         rc = '\'';
                     }
@@ -591,7 +699,7 @@ internal ref struct XmlParserInternal
 
                 break;
             case 'q':
-                if (TryReadNext(out c) & c == 'u' && TryReadNext(out c) && c == 'o' && TryReadNext(out c) && c == 't')
+                if (TryReadNext(ref c) & c == 'u' && TryReadNext(ref c) && c == 'o' && TryReadNext(ref c) && c == 't')
                 {
                     rc = '"';
                 }
@@ -635,13 +743,13 @@ internal ref struct XmlParserInternal
                     hasSpaces = true;
                     break;
                 case '\r':
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
                     hasSpaces = true;
 
-                    _line++;
                     if (c != '\n')
                     {
-                        _column = 0;
                         goto NextCharacter;
                     }
                     else
@@ -669,31 +777,34 @@ internal ref struct XmlParserInternal
 
         var name = PopTagName();
 
-        nint i = 0;
-        var nameLength = name.Length;
-        ref var nameStart = ref MemoryMarshal.GetReference(name);
+        var remaining = name;
 
         // We check for Vector128 but we process with Vector256, as it can translate to use Vector128 behind the scene
         if (Vector128.IsHardwareAccelerated)
         {
-            var length = nameLength;
-            while (length >= Vector256<ushort>.Count && _stream.TryPreviewChar256(out var data))
+            while (remaining.Length >= Vector256<ushort>.Count && _stream.TryPreviewChar256(out var data))
             {
-                if (data != Unsafe.As<char, Vector256<ushort>>(ref Unsafe.Add(ref nameStart, i)))
+                if (data != Vector256.Create(MemoryMarshal.Cast<char, ushort>(remaining)))
                     XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidEndTagName, line, column);
 
                 _stream.Advance(Vector256<ushort>.Count);
-                i += Vector256<ushort>.Count;
-                length -= Vector256<ushort>.Count;
+                // A surrogate pair counts as one column
+                var lowSurrogates = Vector256.Equals(data & Vector256.Create((ushort)0xFC00), Vector256.Create((ushort)0xDC00));
+                _column += Vector256<ushort>.Count - BitOperations.PopCount(lowSurrogates.ExtractMostSignificantBits());
+                remaining = remaining.Slice(Vector256<ushort>.Count);
             }
         }
 
         char c;
-        for (; i < name.Length; i++)
+        foreach (var expected in remaining)
         {
             c = ReadNext();
-            if (c != Unsafe.Add(ref nameStart, i))
+            if (c != expected)
                 XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidEndTagName, line, column);
+
+            // A surrogate pair counts as one column
+            if (char.IsLowSurrogate(c))
+                _column--;
         }
 
         c = ReadNext();
@@ -814,15 +925,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -893,15 +1004,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -944,15 +1055,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -1005,15 +1116,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -1089,7 +1200,7 @@ internal ref struct XmlParserInternal
                         break;
                     }
 
-                    AppendCharacters(data);
+                    AppendContent(data);
                     _stream.Advance(Vector128<ushort>.Count);
                     _column += Vector128<ushort>.Count;
                 }
@@ -1106,37 +1217,46 @@ internal ref struct XmlParserInternal
                     if (c == ']')
                     {
                         c = ReadNext();
+
+                        // [21] CDEnd ::= ']]>' ends the section at the first ]]>, so each extra ] before it is content
+                        while (c == ']')
+                        {
+                            AppendContent(']');
+                            c = ReadNext();
+                        }
+
                         if (c == '>')
                         {
-                            _handler.OnCData(GetTextSpan(), startLine, startColumn);
+                            _handler.OnCData(GetContentSpan(_lastNameStackIndex), startLine, startColumn);
                             ClearCharacterBuffer();
                             return;
                         }
 
-                        AppendCharacter(']');
+                        AppendContent(']');
                     }
 
-                    AppendCharacter(']');
+                    AppendContent(']');
                     goto ProcessNextChar;
 
                 case '\n':
                     _line++;
                     _column = -1;
-                    AppendCharacter(c);
+                    AppendContent(c);
                     break;
                 case '\r':
-                    AppendCharacter(c);
+                    // As per the XML spec, we need to normalize \r and \r\n to \n
+                    MarkContentChanged();
+                    AppendContent('\n');
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
-                        AppendCharacter(c);
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
 
@@ -1144,14 +1264,14 @@ internal ref struct XmlParserInternal
                 default:
                     if (XmlChar.IsCDATAChar(c))
                     {
-                        AppendCharacter(c);
+                        AppendContent(c);
                     }
                     else
                     {
                         if (char.IsHighSurrogate(c))
                         {
-                            AppendCharacter(c);
-                            AppendCharacter(ReadLowSurrogate());
+                            AppendContent(c);
+                            AppendContent(ReadLowSurrogate());
                         }
                         else
                         {
@@ -1187,7 +1307,7 @@ internal ref struct XmlParserInternal
                         break;
                     }
 
-                    AppendCharacters(data);
+                    AppendContent(data);
                     _stream.Advance(Vector128<ushort>.Count);
                     _column += Vector128<ushort>.Count;
                 }
@@ -1207,34 +1327,35 @@ internal ref struct XmlParserInternal
                         if (c != '>')
                             ThrowInvalidXml(XmlThrow.InvalidDoubleDashFoundExpectingClosingLessThan);
 
-                        var span = GetTextSpan();
+                        var span = GetContentSpan(_lastNameStackIndex);
                         _handler.OnComment(span, startLine, startColumn);
                         ClearCharacterBuffer();
                         return;
                     }
 
-                    AppendCharacter('-');
+                    AppendContent('-');
                     goto ProcessNextChar;
 
                 case '\n':
                     _line++;
                     _column = -1;
-                    AppendCharacter(c);
+                    AppendContent(c);
                     break;
 
                 case '\r':
-                    AppendCharacter(c);
+                    // As per the XML spec, we need to normalize \r and \r\n to \n
+                    MarkContentChanged();
+                    AppendContent('\n');
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
-                        AppendCharacter(c);
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
 
@@ -1243,14 +1364,14 @@ internal ref struct XmlParserInternal
                 default:
                     if (XmlChar.IsCommentChar(c))
                     {
-                        AppendCharacter(c);
+                        AppendContent(c);
                     }
                     else
                     {
                         if (char.IsHighSurrogate(c))
                         {
-                            AppendCharacter(c);
-                            AppendCharacter(ReadLowSurrogate());
+                            AppendContent(c);
+                            AppendContent(ReadLowSurrogate());
                         }
                         else
                         {
@@ -1351,10 +1472,11 @@ internal ref struct XmlParserInternal
 
                     break;
                 case '\r':
-                    if (!TryReadNext(out c))
+                    _line++;
+                    _column = -1;
+                    if (!TryReadNext(ref c))
                         ThrowInvalidXml(XmlThrow.InvalidEndOfXMLStream);
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
@@ -1366,7 +1488,6 @@ internal ref struct XmlParserInternal
                     }
                     else
                     {
-                        _column = 0;
                         if (reportInstruction)
                             AppendCharacter('\r');
 
@@ -1430,11 +1551,13 @@ internal ref struct XmlParserInternal
         c = ReadNext();
         SkipSpaces(ref c);
         var version = ParseAttributeValue(c);
+        var versionBuffer = _buffer;
 
         c = ReadNext();
         var hasSpaces = SkipSpaces(ref c);
 
         ReadOnlySpan<char> encoding = ReadOnlySpan<char>.Empty;
+        var encodingBuffer = _buffer;
 
         // Parse Encoding
         if (c == 'e')
@@ -1456,6 +1579,7 @@ internal ref struct XmlParserInternal
             c = ReadNext();
             SkipSpaces(ref c);
             encoding = ParseAttributeValue(c);
+            encodingBuffer = _buffer;
 
             c = ReadNext();
             hasSpaces = SkipSpaces(ref c);
@@ -1493,22 +1617,41 @@ internal ref struct XmlParserInternal
         if (c != '>')
             ThrowInvalidXml(XmlThrow.InvalidCharacterFoundExpectingQuestionGreaterThan);
 
+        // The next values can have grown the buffer and returned the previous one to the pool
+        version = InCurrentBuffer(version, versionBuffer);
+        encoding = InCurrentBuffer(encoding, encodingBuffer);
         _handler.OnXmlDeclaration(version, encoding, standalone, startLine, startColumn);
         ClearCharacterBuffer();
     }
 
+    /// <summary>
+    /// Gets <paramref name="span"/> from the current buffer if it is in <paramref name="previousBuffer"/>, a buffer that a resize replaced.
+    /// A resize keeps the characters at the same positions.
+    /// </summary>
+    private ReadOnlySpan<char> InCurrentBuffer(ReadOnlySpan<char> span, char[] previousBuffer)
+    {
+        if (!ReferenceEquals(previousBuffer, _buffer) && previousBuffer.AsSpan().Overlaps(span, out var offset))
+        {
+            return new ReadOnlySpan<char>(_buffer, offset, span.Length);
+        }
+
+        return span;
+    }
+
     private bool HasElementsInStack => _lastNameStackIndex > 0;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<char> PopTagName()
     {
         var buffer = _buffer;
         var length = _length;
         Debug.Assert(length - 2 >= 0);
-        var nameLength = Unsafe.As<char, int>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), length - 2));
+        // The name length is stored as two characters, low 16 bits first (see AppendInt).
+        var nameLength = buffer[length - 2] | (buffer[length - 1] << 16);
         var lastNameIndex = length - nameLength - 2;
         _length = lastNameIndex;
         _lastNameStackIndex = lastNameIndex;
-        return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), lastNameIndex), nameLength);
+        return new ReadOnlySpan<char>(buffer, lastNameIndex, nameLength);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1527,14 +1670,22 @@ internal ref struct XmlParserInternal
     {
         var charBuffer = _buffer;
         var charBufferLength = _length;
-        if (charBufferLength == charBuffer.Length)
+        if ((uint)charBufferLength < (uint)charBuffer.Length)
         {
-            Resize();
-            charBuffer = _buffer;
+            charBuffer[charBufferLength] = c;
+            _length = charBufferLength + 1;
         }
+        else
+        {
+            AppendCharacterAfterResize(c);
+        }
+    }
 
-        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(charBuffer), charBufferLength++) = c;
-        _length = charBufferLength;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendCharacterAfterResize(char c)
+    {
+        Resize();
+        _buffer[_length++] = c;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1548,7 +1699,8 @@ internal ref struct XmlParserInternal
             buffer = _buffer;
         }
 
-        Unsafe.As<char, int>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), length)) = value;
+        buffer[length] = (char)value;
+        buffer[length + 1] = (char)(value >> 16);
         _length = length + 2;
     }
 
@@ -1576,28 +1728,280 @@ internal ref struct XmlParserInternal
     {
         var charBuffer = _buffer;
         var charBufferLength = _length;
-        if (charBufferLength + Vector128<ushort>.Count > charBuffer.Length)
+        if (SpanRange.Fits(charBufferLength, Vector128<ushort>.Count, charBuffer.Length))
         {
-            Resize(Vector128<ushort>.Count);
-            charBuffer = _buffer;
+            span.CopyTo(MemoryMarshal.Cast<char, ushort>(charBuffer.AsSpan(charBufferLength, Vector128<ushort>.Count)));
+            _length = charBufferLength + Vector128<ushort>.Count;
         }
-        Unsafe.As<char, Vector128<ushort>>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(charBuffer), charBufferLength)) = span;
-        _length = charBufferLength + Vector128<ushort>.Count;
+        else
+        {
+            AppendCharactersAfterResize(span);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendCharactersAfterResize(Vector128<ushort> span)
+    {
+        Resize(Vector128<ushort>.Count);
+        span.CopyTo(MemoryMarshal.Cast<char, ushort>(_buffer.AsSpan(_length, Vector128<ushort>.Count)));
+        _length += Vector128<ushort>.Count;
     }
 
 
+    /// <summary>
+    /// Appends a character of a text, a CDATA section or a comment, which starts in the buffer after the names of the open elements.
+    /// Unlike <see cref="AppendCharacter"/>, this can reuse the buffer for long content of a string input (see <see cref="StartOrExtendSlice"/>).
+    /// <see cref="MarkContentChanged"/> must come before a character that is not the next character of the content in the input.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AppendCharacters(Vector256<ushort> span)
+    private void AppendContent(char c)
     {
         var charBuffer = _buffer;
         var charBufferLength = _length;
-        if (charBufferLength + Vector256<ushort>.Count > charBuffer.Length)
+        if ((uint)charBufferLength < (uint)charBuffer.Length)
+        {
+            charBuffer[charBufferLength] = c;
+            _length = charBufferLength + 1;
+        }
+        else
+        {
+            AppendContentSlow(c, _lastNameStackIndex);
+        }
+    }
+
+    /// <summary>
+    /// Appends a character of the content that starts at the buffer position <paramref name="contentStart"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AppendContent(char c, int contentStart)
+    {
+        var charBuffer = _buffer;
+        var charBufferLength = _length;
+        if ((uint)charBufferLength < (uint)charBuffer.Length)
+        {
+            charBuffer[charBufferLength] = c;
+            _length = charBufferLength + 1;
+        }
+        else
+        {
+            AppendContentSlow(c, contentStart);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendContentSlow(char c, int contentStart)
+    {
+        if (!StartOrExtendSlice(contentStart, false))
+        {
+            Resize();
+        }
+
+        _buffer[_length++] = c;
+    }
+
+    /// <summary>
+    /// Appends characters of a text, a CDATA section or a comment. They must be the input at the current position.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AppendContent(Vector128<ushort> span)
+    {
+        var charBuffer = _buffer;
+        var charBufferLength = _length;
+        if (SpanRange.Fits(charBufferLength, Vector128<ushort>.Count, charBuffer.Length))
+        {
+            span.CopyTo(MemoryMarshal.Cast<char, ushort>(charBuffer.AsSpan(charBufferLength, Vector128<ushort>.Count)));
+            _length = charBufferLength + Vector128<ushort>.Count;
+        }
+        else
+        {
+            AppendContentSlow(span, _lastNameStackIndex);
+        }
+    }
+
+    /// <summary>
+    /// Appends characters of the content that starts at the buffer position <paramref name="contentStart"/>.
+    /// They must be the input at the current position.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AppendContent(Vector128<ushort> span, int contentStart)
+    {
+        var charBuffer = _buffer;
+        var charBufferLength = _length;
+        if (SpanRange.Fits(charBufferLength, Vector128<ushort>.Count, charBuffer.Length))
+        {
+            span.CopyTo(MemoryMarshal.Cast<char, ushort>(charBuffer.AsSpan(charBufferLength, Vector128<ushort>.Count)));
+            _length = charBufferLength + Vector128<ushort>.Count;
+        }
+        else
+        {
+            AppendContentSlow(span, contentStart);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendContentSlow(Vector128<ushort> span, int contentStart)
+    {
+        // The characters are the input at the current position
+        if (!StartOrExtendSlice(contentStart, true))
+        {
+            Resize(Vector128<ushort>.Count);
+        }
+
+        span.CopyTo(MemoryMarshal.Cast<char, ushort>(_buffer.AsSpan(_length, Vector128<ushort>.Count)));
+        _length += Vector128<ushort>.Count;
+    }
+
+    /// <summary>
+    /// Appends characters of the content that starts at the buffer position <paramref name="contentStart"/>.
+    /// They must be the input at the current position.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AppendContent(Vector256<ushort> span, int contentStart)
+    {
+        var charBuffer = _buffer;
+        var charBufferLength = _length;
+        if (SpanRange.Fits(charBufferLength, Vector256<ushort>.Count, charBuffer.Length))
+        {
+            span.CopyTo(MemoryMarshal.Cast<char, ushort>(charBuffer.AsSpan(charBufferLength, Vector256<ushort>.Count)));
+            _length = charBufferLength + Vector256<ushort>.Count;
+        }
+        else
+        {
+            AppendContentSlow(span, contentStart);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendContentSlow(Vector256<ushort> span, int contentStart)
+    {
+        // The characters are the input at the current position
+        if (!StartOrExtendSlice(contentStart, true))
         {
             Resize(Vector256<ushort>.Count);
-            charBuffer = _buffer;
         }
-        Unsafe.As<char, Vector256<ushort>>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(charBuffer), charBufferLength)) = span;
-        _length = charBufferLength + Vector256<ushort>.Count;
+
+        span.CopyTo(MemoryMarshal.Cast<char, ushort>(_buffer.AsSpan(_length, Vector256<ushort>.Count)));
+        _length += Vector256<ushort>.Count;
+    }
+
+    /// <summary>
+    /// Frees the full buffer from the part of the content in progress that it holds, when the input is a string and the
+    /// content is the same as in the input: no reference and no normalized line end changed it. The content up to there
+    /// is then the slice of the input from <see cref="_sliceStart"/> to <see cref="_sliceEnd"/>, and the buffer takes
+    /// the next part. So the buffer does not grow for a long content, and the parser gives it as a slice of the input.
+    /// </summary>
+    /// <remarks>
+    /// The appends, which are the hot path, do not know the slice: they write to the buffer, for all inputs. The parser
+    /// keeps nothing at the start of a content either. The slice starts here, with a content that is already long, and
+    /// only when the characters to append are the input at the current position: all the characters of the content are
+    /// then in the buffer, so the content starts in the input as many characters before the current position.
+    /// </remarks>
+    /// <param name="contentStart">The position in the buffer where the content in progress starts.</param>
+    /// <param name="appendsInput"><c>true</c> if the characters to append are the input at the current position.</param>
+    /// <returns><c>true</c> if the buffer is free again from <paramref name="contentStart"/>; <c>false</c> if the buffer must grow.</returns>
+    private bool StartOrExtendSlice(int contentStart, bool appendsInput)
+    {
+        if (!_stream.TryGetText(out var text, out var index))
+        {
+            return false;
+        }
+
+        var sliceEnd = _sliceEnd;
+        var length = _length - contentStart;
+        if (sliceEnd >= 0)
+        {
+            Debug.Assert(contentStart == _sliceBufferStart);
+        }
+        else if (sliceEnd == NoSlice && appendsInput && length >= MinSliceLength)
+        {
+            // The first part of a slice is long, and so is the room for each next part
+            sliceEnd = index - length;
+            _sliceStart = sliceEnd;
+            _sliceBufferStart = contentStart;
+        }
+        else
+        {
+            return false;
+        }
+
+        Debug.Assert(text.AsSpan(sliceEnd, length).SequenceEqual(_buffer.AsSpan(contentStart, length)), "The content is not the same as in the input");
+        _sliceEnd = sliceEnd + length;
+        _length = contentStart;
+        return true;
+    }
+
+    /// <summary>
+    /// Tells that the content in progress is no longer the same as in the input: the parser appends next a character that
+    /// is not the next character of the content in the input, for a reference or a normalized line end.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void MarkContentChanged()
+    {
+        if (_stream.TryGetText(out _, out _))
+        {
+            if (_sliceEnd >= 0)
+            {
+                CopySlice();
+            }
+
+            _sliceEnd = ContentChanged;
+        }
+    }
+
+    /// <summary>
+    /// Copies the slice of the content in progress into the buffer, in front of the part that the buffer holds.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CopySlice()
+    {
+        _stream.TryGetText(out var text, out _);
+        var slice = text.AsSpan(_sliceStart, _sliceEnd - _sliceStart);
+        if (slice.Length > _buffer.Length - _length)
+        {
+            Resize(slice.Length);
+        }
+
+        var buffer = _buffer;
+        var contentStart = _sliceBufferStart;
+        buffer.AsSpan(contentStart, _length - contentStart).CopyTo(buffer.AsSpan(contentStart + slice.Length));
+        slice.CopyTo(buffer.AsSpan(contentStart));
+        _length += slice.Length;
+    }
+
+    /// <summary>
+    /// Gets the content that started at the buffer position <paramref name="index"/>, and ends it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ReadOnlySpan<char> GetContentSpan(int index)
+    {
+        if (_stream.TryGetText(out _, out _))
+        {
+            var sliceEnd = _sliceEnd;
+            if (sliceEnd != NoSlice)
+            {
+                _sliceEnd = NoSlice;
+                if (sliceEnd >= 0)
+                {
+                    return EndSlice(sliceEnd);
+                }
+            }
+        }
+
+        return GetTextSpan(index);
+    }
+
+    /// <summary>
+    /// Gets the content in progress: its slice of the input string with the part that the buffer holds, which is the same in the input.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ReadOnlySpan<char> EndSlice(int sliceEnd)
+    {
+        _stream.TryGetText(out var text, out _);
+        var contentStart = _sliceBufferStart;
+        var length = _length - contentStart;
+        Debug.Assert(text.AsSpan(sliceEnd, length).SequenceEqual(_buffer.AsSpan(contentStart, length)), "The content is not the same as in the input");
+        _length = contentStart;
+        return text.AsSpan(_sliceStart, sliceEnd + length - _sliceStart);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1609,13 +2013,46 @@ internal ref struct XmlParserInternal
     private void FlushCharacterBuffer()
     {
         var lastNameStackIndex = _lastNameStackIndex;
-        var charBufferLength = _length;
-        var length = charBufferLength - lastNameStackIndex;
-        if (length > 0)
+        var text = GetContentSpan(lastNameStackIndex);
+        if (text.Length > 0)
         {
-            _handler.OnText(new ReadOnlySpan<char>(_buffer, lastNameStackIndex, length), _contentLine, _contentColumn);
+            // [27] Misc ::= Comment | PI | S, so only whitespace is allowed outside the root element
+            if (_rejectFragments && !HasElementsInStack && text.ContainsAnyExcept(" \t\r\n"))
+                ThrowTextOutsideRootElement(text);
+
+            _handler.OnText(text, _contentLine, _contentColumn);
             _length = lastNameStackIndex;
         }
+    }
+
+    /// <summary>
+    /// Reports the first character of <paramref name="text"/>, a text outside the root element, that is not whitespace.
+    /// </summary>
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowTextOutsideRootElement(ReadOnlySpan<char> text)
+    {
+        // Line ends of the text are normalized to \n, and only whitespace comes before the reported character,
+        // so each character before it on its line is one column.
+        var index = text.IndexOfAnyExcept(" \t\r\n");
+        var before = text.Slice(0, index);
+        var lineCount = before.Count('\n');
+        var line = _contentLine + lineCount;
+        var column = lineCount == 0 ? _contentColumn + index : index - (before.LastIndexOf('\n') + 1);
+        XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, line, column);
+    }
+
+    /// <summary>
+    /// Reports a reference outside the root element, after the text before it, which can have an error of its own.
+    /// </summary>
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowReferenceOutsideRootElement()
+    {
+        var line = _line;
+        var column = _column;
+        FlushCharacterBuffer();
+        XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, line, column);
     }
 
     [DoesNotReturn]
@@ -1627,7 +2064,8 @@ internal ref struct XmlParserInternal
     {
         _column++;
 
-        if (!_stream.TryReadNext(out char c))
+        char c = default;
+        if (!_stream.TryReadNext(ref c))
             ThrowInvalidEndOfXmlStream();
         return c;
     }
@@ -1635,7 +2073,8 @@ internal ref struct XmlParserInternal
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private char ReadLowSurrogate()
     {
-        if (!_stream.TryReadNext(out char c))
+        char c = default;
+        if (!_stream.TryReadNext(ref c))
             ThrowInvalidEndOfXmlStream();
 
         if (!char.IsLowSurrogate(c))
@@ -1645,10 +2084,10 @@ internal ref struct XmlParserInternal
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryReadNext(out char c)
+    private bool TryReadNext(ref char c)
     {
         _column++;
-        return _stream.TryReadNext(out c);
+        return _stream.TryReadNext(ref c);
     }
 
     [DoesNotReturn]

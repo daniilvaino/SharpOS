@@ -288,6 +288,23 @@ namespace DataApps
             File.WriteAllBytes("t17e2.cbor", new byte[] { 0x9F, 0xA1, 0x61, 0x61, 0x01 });
             Check("17: an element that is not a map: CONVERT fails with 1", FailsIn("READ t17e1.cbor | CONVERT --from cbor", "CONVERT", 1));
             Check("17: an array cut before its break: CONVERT fails with 1", FailsIn("READ t17e2.cbor | CONVERT --from cbor", "CONVERT", 1));
+
+            // Nesting past the reader's maximum depth (64): refused, not followed.
+            byte[] deep = new byte[70];
+            for (int i = 0; i < 69; i++) deep[i] = 0x81;
+            deep[69] = 0x00;
+            var deepReader = new CborReader(deep);
+            int reached = 0;
+            bool refused = false;
+            try
+            {
+                while (true) { deepReader.ReadStartArray(); reached++; }
+            }
+            catch (CborContentException)
+            {
+                refused = true;
+            }
+            Check("17: nesting deeper than 64: refused at 65 (reached " + reached + ")", refused && reached == 64);
         }
 
         private static byte[] Half(byte[] made)

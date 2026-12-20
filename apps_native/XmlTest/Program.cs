@@ -123,6 +123,34 @@ namespace XmlCheckApp
             var sb = new StringBuilder();
             while (r.MoveToNextAttribute()) sb.Append(r.Name).Append('=').Append(r.Value).Append(';');
             Check("attributes in order", "a=1;b=two & 3;c=;", sb.ToString());
+
+            // Past 64 attributes the duplicate check goes through a hash set.
+            var many = new StringBuilder("<e");
+            for (int i = 0; i < 100; i++) many.Append(" a").Append(i).Append("=\"").Append(i).Append('"');
+            string unique = many.ToString() + "/>";
+            using (XmlReader u = Reader(unique))
+            {
+                u.Read();
+                Check("100 attributes", "100|99", u.AttributeCount + "|" + u.GetAttribute("a99"));
+            }
+            string dup = many.ToString() + " a50=\"x\"/>";
+            string dupError = null;
+            try
+            {
+                using XmlReader d = Reader(dup);
+                d.Read();
+            }
+            catch (XmlException e) { dupError = e.Message; }
+            Check("a duplicate among 101 attributes is an error", dupError != null && dupError.Contains("a50"));
+
+            // Attribute values longer than the reader's buffer: kept whole across reloads.
+            string longValue = new string('v', 9000);
+            using (XmlReader l = Reader("<e p=\"" + longValue + "\" q=\"" + longValue + "w\"/>"))
+            {
+                l.Read();
+                Check("attribute values across buffer reloads",
+                      "9000|9001|w", l.GetAttribute("p").Length + "|" + l.GetAttribute("q").Length + "|" + l.GetAttribute("q").Substring(9000));
+            }
         }
 
         private static void Namespaces()
