@@ -1,8 +1,10 @@
 // The Windows path model the hosted runtime is given: '\' separator, a fake
 // drive and working directory C:\sharpos\. Until step215 this was std's
 // System.IO.Path; std's Path now has the Unix behaviour the rest of the
-// system uses, and this copy keeps GetFullPathNameW answering CoreCLR
-// exactly as before. Moved as it was, not changed.
+// system uses, and this copy keeps GetFullPathNameW answering CoreCLR.
+// step258: a drive root keeps its separator ("C:\", not "C:"), as on
+// Windows — PowerShell's C: drive took "C:" for its root and then found no
+// such item.
 
 using System;
 
@@ -110,7 +112,8 @@ namespace OS.PAL.SharpOSHost
                 i += segLen;
             }
 
-            if (outPos > 1 && outPtr[outPos - 1] == DirectorySeparatorChar) outPos--;
+            bool driveRoot = outPos == 3 && outPtr[1] == ':';
+            if (outPos > 1 && !driveRoot && outPtr[outPos - 1] == DirectorySeparatorChar) outPos--;
             return String.FromUtf16(outPtr, outPos);
         }
     }

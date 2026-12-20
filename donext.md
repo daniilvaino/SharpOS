@@ -147,7 +147,13 @@ AccuracyCoin. Порты CoreLib — 8.0.27; 8.0 больше не обслуж�
   файловых экспортов). Риск — pwsh ждёт диск `C:`. Сначала один прогон:
   управляемый патч + Unix-семантика `GetFullPathNameW`, normal-hello и pwsh.
 - **hosted:** нет `CreateProcessW`, `BCryptHash`, `K32GetProcessMemoryInfo`,
-  `msvcrt`; даты файлов 1601.
+  `msvcrt`.
+- **hosted: буфер чтения файла не освобождается.** `SharpOSHost_FileOpen`
+  читает файл целиком в `NativeArena`, `FileClose` его не отдаёт:
+  `MapViewOfFile` раздаёт указатель в тот же буфер, и после закрытия описателя
+  вид живёт. Каждое открытие на чтение — утечка размером с файл. Буфер от
+  64 КиБ `NativeArena.FreeLarge` вернуть может; нужен счётчик ссылок буфера
+  (описатель + виды).
 
 Вывод мимо stdout, перемешанные строки стадий и строки ядра в консоли — раздел
 «Каналы вывода программы».
@@ -284,11 +290,6 @@ autorun первым, проваливает проверку ресурсов; 
 - оболочка: `<`; Ctrl+C не прерывает встроенные команды и цикл скрипта у
   приглашения (они в процессе оболочки, а у приглашения она читает Ctrl+C
   клавишей).
-- PowerShell: `New-Item -ItemType Directory`/`mkdir` молча «успешны» — PAL
-  (`crt_imp_stubs.cpp`) `CreateDirectoryW` отвечает «уже есть», `RemoveDirectoryW`
-  — «не найден», оба не передают путь в `SharpOSHost_*`; `DeleteFileW` отвечает
-  «не найден», не заходя в C#. Пробросить путь в `SharpOSHost_*` и звать
-  `Fat32.DeleteFile/CreateDirectory/RemoveDirectory` (step208) — правка форка.
 
 ## Интерпретация и компиляция CIL на ходу
 

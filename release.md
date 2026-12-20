@@ -102,15 +102,16 @@ Ctrl+C — сигнал владельцу терминала, `CancelKeyPress`,
 `tpa.txt` — только то, что лежит на ESP), мёртвый
 `RunAssembliesInSequence` удалён, `CoreClrProbe` → `CoreClrSession`; `.DLL` с
 `>` или `|` — внятный отказ оболочки вместо несостоявшегося старта.
+`done/step258.md`: запись файлов hosted — `File.*`, `Directory.*`, копирование,
+перенос, кириллица, даты; в PowerShell `mkdir`, `Set-Content`, `Move-Item`,
+`Copy-Item`, `Remove-Item -Recurse`; корень диска `C:\`.
 
 - Ctrl+C в pwsh → FailFast (режим консоли, `MapVirtualKey`).
 - `BreakHandler` pwsh после выхода → `*** halting ***`.
 - Гибель hosted-программы (Exit, необработанное, FailFast) останавливает
   систему — свойство яруса (один CoreCLR), паника с причиной (`done/step255.md`).
   Для 0.1 — так; изоляция — в donext.
-- PowerShell: `mkdir`/`New-Item`/удаление молча «успешны» (PAL).
-- Нет `CreateProcessW`, `BCryptHash`, `K32GetProcessMemoryInfo`, `msvcrt`;
-  даты файлов 1601.
+- Нет `CreateProcessW`, `BCryptHash`, `K32GetProcessMemoryInfo`, `msvcrt`.
 - Пути: Unix по умолчанию.
 - Форк на 10.0.8, PowerShell 7.6.5: известные CVE рантайма до 10.0.16 (JSON,
   CBOR, ZIP) и в PowerShell до 7.6.11. Ребейз форка на v10.0.16 и PowerShell

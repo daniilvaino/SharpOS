@@ -682,6 +682,81 @@ Probe("Directory.EnumerateFiles(.)", () => { _ = Directory.EnumerateFiles(".").T
 Probe("File.WriteAllText", () => File.WriteAllText("probe.txt", "hello"));
 Probe("File.ReadAllText", () => { var s = File.ReadAllText("probe.txt"); if (s != "hello") throw new Exception("bad file content"); });
 Probe("File.Delete", () => File.Delete("probe.txt"));
+// step258: the volume is writable from here too — what mkdir, Move-Item,
+// Remove-Item -Recurse and Get-ChildItem's dates in PowerShell reach.
+string probeDir = Path.Combine(Directory.GetCurrentDirectory(), "probe.dir");
+string probeA = Path.Combine(probeDir, "a.txt"), probeB = Path.Combine(probeDir, "b.txt");
+Probe("Directory.Exists(missing)", () => { if (Directory.Exists(Path.Combine(probeDir, "none"))) throw new Exception("a directory that is not there"); });
+Probe("Directory.CreateDirectory", () => { Directory.CreateDirectory(probeDir); if (!Directory.Exists(probeDir)) throw new Exception("not made"); });
+Probe("File.AppendAllText", () =>
+{
+    File.WriteAllText(probeA, "ab");
+    File.AppendAllText(probeA, "cd");
+    string s = File.ReadAllText(probeA);
+    if (s != "abcd") throw new Exception("content '" + s + "'");
+});
+Probe("File.Move", () =>
+{
+    File.Move(probeA, probeB);
+    if (File.Exists(probeA) || File.ReadAllText(probeB) != "abcd") throw new Exception("not moved");
+});
+Probe("File.Copy", () =>
+{
+    string copy = Path.Combine(probeDir, "c.txt");
+    File.Copy(probeB, copy);
+    if (File.ReadAllText(copy) != "abcd") throw new Exception("content");
+    try { File.Copy(probeB, copy); throw new Exception("overwrote without overwrite: true"); }
+    catch (IOException) { }
+    File.Copy(probeB, copy, overwrite: true);
+    File.Delete(copy);
+});
+Probe("non-ASCII name: write, Exists, enumerate", () =>
+{
+    string ru = Path.Combine(probeDir, "файл.txt");
+    File.WriteAllText(ru, "да");
+    if (!File.Exists(ru)) throw new Exception("Exists false");
+    string[] found = Directory.GetFiles(probeDir, "файл.*");
+    if (found.Length != 1) throw new Exception(found.Length + " found");
+    File.Delete(ru);
+    if (File.Exists(ru)) throw new Exception("not deleted");
+});
+Probe("File.GetLastWriteTimeUtc", () =>
+{
+    DateTime t = File.GetLastWriteTimeUtc(probeB);
+    if (t.Year < 2020 || t > DateTime.UtcNow.AddDays(1)) throw new Exception("time " + t.ToString("o"));
+});
+Probe("File.SetLastWriteTimeUtc", () =>
+{
+    var want = new DateTime(2021, 3, 4, 5, 6, 8, DateTimeKind.Utc);   // FAT keeps even seconds
+    File.SetLastWriteTimeUtc(probeB, want);
+    DateTime got = File.GetLastWriteTimeUtc(probeB);
+    if (got != want) throw new Exception("got " + got.ToString("o"));
+});
+Probe("Directory.Delete(recursive)", () =>
+{
+    Directory.Delete(probeDir, recursive: true);
+    if (Directory.Exists(probeDir)) throw new Exception("still there");
+});
+// PowerShell's FileSystemProvider asks these of the drive root before
+// Remove-Item and Move-Item (NormalizePath walks the path component by
+// component through GetFileSystemEntries).
+Probe("FileInfo(C:\\).Attributes", () =>
+{
+    var a = new FileInfo(@"C:\").Attributes;
+    if ((int)a == -1 || (a & FileAttributes.Directory) == 0) throw new Exception("attributes " + (int)a);
+});
+Probe("DirectoryInfo(C:\\).Exists", () => { if (!new DirectoryInfo(@"C:\").Exists) throw new Exception("no root"); });
+Probe("GetFileSystemEntries(C:\\, sharpos)", () =>
+{
+    string[] e = Directory.GetFileSystemEntries(@"C:\", "sharpos");
+    if (e.Length != 1 || !e[0].EndsWith("sharpos", StringComparison.OrdinalIgnoreCase))
+        throw new Exception(e.Length + " entries: " + string.Join("|", e));
+});
+Probe("DriveInfo(C).RootDirectory", () =>
+{
+    var d = new DriveInfo("C");
+    if (d.RootDirectory.FullName != @"C:\") throw new Exception("root '" + d.RootDirectory.FullName + "'");
+});
 
 // ── 4. CRYPTO / RANDOMNESS / GUID ────────────────────────────────────
 Sec("4. CRYPTO / RNG / GUID");

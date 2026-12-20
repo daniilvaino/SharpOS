@@ -147,32 +147,25 @@ agent-memory `project_string_as_methodtable_shared_root`,
 
 ## 2. Файловая система (System.IO)
 
-Managed-слой **сбриджен** (отдаёт чистые BCL-исключения, не trap).
-После step-99 базовые stat-getters работают, write/enum-with-results
-ждут писемой FS.
+`C:\` — корень тома FAT. Запись, каталоги, перенос, копирование, удаление,
+перечисление и даты — через `HostedFiles`/`FileSystemQuery` ядра
+(step258); PAL только передаёт широкий путь.
 
-- ✅ `Path.GetFullPath` (чистый managed).
-- ✅ `Directory.GetCurrentDirectory` → `\sharpos` (step 99: forwards
-  to `SharpOSHost_GetSystemString(KindCurrentDir)`).
-- ✅ `Path.GetTempPath` → `\sharpos\tmp\` (step 99: KindTempPath).
-- ✅ `Directory.Exists("." | "\sharpos")` → `true`. Другие пути
-  возвращают `false` без trap'а (step 99: `SharpOSHost_GetFileAttributes`).
-- ✅ `Directory.EnumerateFiles(.)` → пустая итерация (step 99:
-  `FindFirstFileW` stub возвращает `INVALID_HANDLE_VALUE` +
-  `ERROR_FILE_NOT_FOUND`, BCL отдаёт `IEnumerable<>` без элементов).
-- ❌ MANAGED-EXC `File.WriteAllText` → `UnauthorizedAccessException`
-  (host-шим **read-only**, FAT writer не реализован).
-- ❌ MANAGED-EXC `File.ReadAllText` → `FileNotFoundException`
-  (плумбинг функционален; файла нет т.к. write denied).
-- ❌ MANAGED-EXC `File.Delete` → `FileNotFoundException`
-  (`DeleteFileW` отдаёт `ERROR_FILE_NOT_FOUND`).
-
-Важно: host-шим **открывает существующие `\sharpos\*`** (доказано
-загрузкой сборок: `[host] FileOpen "\sharpos\fx\*.dll" → ok`). Значит
-`File.ReadAllText`/`FileStream` **реального `\sharpos\`-файла должны
-работать** — IO-плумбинг функционален. Следующий тапль: read-only мост
-`System.IO` → `SharpOSHost_FileOpen/Read/Size` + writable FAT для
-полного rw-цикла.
+- ✅ `File.WriteAllText`/`AppendAllText`/`ReadAllText`, `FileStream`
+  (позиционная запись через `OVERLAPPED`, `SetLength`), `File.Delete`,
+  `File.Move`, `File.Copy` (с `overwrite`), `File.Get/SetLastWriteTimeUtc`.
+- ✅ `Directory.CreateDirectory`/`Exists`/`Delete(recursive)`,
+  `GetFileSystemEntries` с маской, `EnumerateFiles`.
+- ✅ Имена вне ASCII (кириллица): создание, `Exists`, перечисление, удаление.
+- ✅ Корень диска: `FileInfo("C:\")`, `DriveInfo("C").RootDirectory` = `C:\`.
+- ✅ PowerShell: `mkdir`, `Set-Content`/`Add-Content`/`Get-Content`,
+  `Get-ChildItem` с датами, `Move-Item`, `Copy-Item`, `Remove-Item -Recurse`,
+  `Test-Path`.
+- 🟡 Атрибуты — только «каталог»/«обычный» (FAT-атрибуты archive, hidden,
+  read-only не передаются); у корня диска даты нет (1601). Номер файла
+  (`GetFileInformationByHandle`) — хеш пути: после переименования другой.
+- 🟡 Файл, открытый на чтение, читается в память целиком при открытии;
+  буфер не освобождается (donext).
 
 ---
 
@@ -674,11 +667,10 @@ PowerShell 7.5.5 с USB-клавиатурой. Тир по-прежнему IL-
 | **110** | **42** | **2** | **7** | **0** | Precise GC walker: PE .pdata→UNWIND_INFO→gcInfo decoder (header + slot table + transitions + per-PC live state). GcContextSpill shellcode + SehUnwind frame iteration + slot address resolver. KernelGC.Collect использует precise по дефолту, GC.ReclamationDisabled = false (sweep реально освобождает). M5 закрыт. Pioneered BinaryPrimitives full surface в std. |
 | **119** | **113** | **2** | **8** | **0** | Comprehensive runtime mechanics probe battery: Sec 8 RUNTIME MECHANICS (27 sub-probes: boxing × 6, array covariance × 4, interface dispatch × 4, virtual × 3, generic sharing × 4, cctor × 4, module init × 1, write barrier × 3), Sec 9 ADVANCED (11: GC roots through EH, finally ordering nested, exception filter, throw/throw ex rethrow, GC+Span, Array.Copy overlap, thread handoff+GC, XMM6+ across throw, OOM, nested PAL), Sec 10 STRING.FORMAT (8), Sec 11 REGEX LADDER (9: L0-L8 + Compiled). +59 проб vs step 114. Открыты §12 limit'ы: StackTrace empty for EE-internal, EE exceptions bypass inner catches, cctor exception not wrapped in TIE. |
 | **172** | **157** | **2** | **18** | **0** | +проба финализаторов (1000/1000 отработали). Одинаково на QEMU, VirtualBox, ноутбуке и ПК; C++ catch в CoreCLR заработал (§12). |
+| **258** | **172** | **2** | **16** | **0** | Запись файлов: `WriteAllText`/`ReadAllText` закрыты, +13 проб FS (каталоги, перенос, копирование, рекурсивное удаление, кириллица, даты чтение и запись, корень диска) — все OK. |
 
 Оставшиеся FAIL после step 100:
 - `Socket ctor (TCP)` — нужна winsock-поверхность (ws2_32).
-- `File.WriteAllText` / `File.Delete` — нужна writable FAT.
-- `File.ReadAllText` — нет пробного файла (вытекает из `File.WriteAllText`).
 - `CultureInfo.GetCultureInfo("ru-RU")` — by design (globalization-invariant
   mode CoreLib).
 - `GZipStream` — нужна zlib P/Invoke поверхность.

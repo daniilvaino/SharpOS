@@ -154,16 +154,23 @@ namespace OS.PAL.SharpOSHost
         // holds entire file content (slurped at open time via
         // Platform.TryReadFile — our FAT into NativeArena once a volume is
         // mounted, UEFI SimpleFileSystem pool before). Read seeks within
-        // in-memory buffer. CloseHandle is no-op; neither state nor buffer
-        // is ever freed.
+        // in-memory buffer, and neither state nor buffer is ever freed:
+        // MapViewOfFile hands the buffer out, and a view outlives its handle.
+        //
+        // A file opened for writing (step258, HostedFiles) is a FileState with
+        // no buffer and a Fat32 handle: FileRead/FileGetSize/FileSetPosition
+        // go to Fat32, CloseHandle closes it. The fork reads Buffer (+0x00)
+        // and Size (+0x08); fields are only ever added after Flags.
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct FileState
+        internal struct FileState
         {
             public void* Buffer;
             public uint Size;
             public uint Position;
             public uint Flags;
+            public int FatHandle;
+            public ulong Identity;   // HostedFiles.IdentityOf the path, for GetFileInformationByHandle
         }
 
         [RuntimeExport("SharpOSHost_FileOpen")]
@@ -262,6 +269,8 @@ namespace OS.PAL.SharpOSHost
             state->Size = size;
             state->Position = 0;
             state->Flags = 0;
+            state->FatHandle = 0;
+            state->Identity = HostedFiles.IdentityOf(path);
             return state;
         }
 
@@ -274,6 +283,8 @@ namespace OS.PAL.SharpOSHost
                 return 0;
             }
             FileState* s = (FileState*)handle;
+            if ((s->Flags & HostedFiles.FlagFatFile) != 0)
+                return HostedFiles.Read(s, outBuf, count, bytesRead);
             uint avail = s->Size - s->Position;
             uint toCopy = count < avail ? count : avail;
             byte* src = (byte*)s->Buffer + s->Position;
@@ -288,7 +299,9 @@ namespace OS.PAL.SharpOSHost
         public static uint FileGetSize(void* handle)
         {
             if (handle == null) return 0xFFFFFFFFu;
-            return ((FileState*)handle)->Size;
+            FileState* s = (FileState*)handle;
+            if ((s->Flags & HostedFiles.FlagFatFile) != 0) return HostedFiles.Size(s);
+            return s->Size;
         }
 
         // origin: 0 = FILE_BEGIN, 1 = FILE_CURRENT, 2 = FILE_END.
@@ -298,6 +311,7 @@ namespace OS.PAL.SharpOSHost
         {
             if (handle == null) return -1;
             FileState* s = (FileState*)handle;
+            if ((s->Flags & HostedFiles.FlagFatFile) != 0) return HostedFiles.Seek(s, distance, origin);
             long newPos;
             switch (origin)
             {

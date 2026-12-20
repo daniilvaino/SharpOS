@@ -131,7 +131,7 @@
       "type": "framework",
       "bom-ref": "dotnet-runtime-sharpos",
       "name": "dotnet-runtime-sharpos",
-      "version": "10.0.8+sharpos.fe008d9f",
+      "version": "10.0.8+sharpos.4fdbcb23",
       "description": "Fork of dotnet/runtime: CoreCLR linked statically into the kernel (hosted tier) and the libraries of the hosted runtime on the ESP.",
       "licenses": [
         {
@@ -157,11 +157,11 @@
         ],
         "commits": [
           {
-            "uid": "fe008d9f4280e19cf38a0774a66032beea420c4a",
-            "url": "https://github.com/daniilvaino/dotnet-runtime-sharpos/commit/fe008d9f4280e19cf38a0774a66032beea420c4a"
+            "uid": "4fdbcb23889ec38c8543137c6ea9e7d6b10defbe",
+            "url": "https://github.com/daniilvaino/dotnet-runtime-sharpos/commit/4fdbcb23889ec38c8543137c6ea9e7d6b10defbe"
           }
         ],
-        "notes": "Tag v10.0.8 plus 54 commits: upstream servicing cherry-picks and the SharpOS PAL (TARGET_SHARPOS)."
+        "notes": "Tag v10.0.8 plus 55 commits: upstream servicing cherry-picks and the SharpOS PAL (TARGET_SHARPOS)."
       },
       "properties": [
         {
@@ -214,7 +214,7 @@
           {
             "type": "framework",
             "name": "dotnet-runtime-sharpos",
-            "purl": "pkg:github/daniilvaino/dotnet-runtime-sharpos@fe008d9f4280e19cf38a0774a66032beea420c4a"
+            "purl": "pkg:github/daniilvaino/dotnet-runtime-sharpos@4fdbcb23889ec38c8543137c6ea9e7d6b10defbe"
           }
         ],
         "notes": "Every .NETCoreApp compile item of the library, from the fork at v10.0.8 plus the one source change up to v10.0.16 (Serialization/Metadata/PropertyRef.cs, v10.0.13); cuts in std-no-runtime/Text/Json/README.md."

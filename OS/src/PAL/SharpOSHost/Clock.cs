@@ -13,7 +13,7 @@ namespace OS.PAL.SharpOSHost
     internal static unsafe class SharpOSHostClock
     {
         // days_from_civil (Howard Hinnant) → days since 1970-01-01.
-        private static long DaysSince1970(int y, int m, int d)
+        internal static long DaysSince1970(int y, int m, int d)
         {
             y -= (m <= 2) ? 1 : 0;
             int era = (y >= 0 ? y : y - 399) / 400;

@@ -70,7 +70,7 @@ namespace OS.PAL.SharpOSHost
         }
 
         // Returns true if the handle is one of our std stream sentinels.
-        private static bool IsStdHandle(ulong h)
+        internal static bool IsStdHandle(ulong h)
         {
             return h == HandleStdIn || h == HandleStdOut || h == HandleStdErr;
         }

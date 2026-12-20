@@ -3,13 +3,10 @@ using System.Runtime.InteropServices;
 
 namespace OS.PAL.SharpOSHost
 {
-    // step126.8 — kernel-side policy for kernel32 directory ops + special
-    // console file names (CONOUT$ / CONIN$ / CONERR$). Also the lookup
-    // table for SetEnvironmentVariable / FormatMessage stubs.
-    //
-    // Our FS is read-only — CreateDirectoryW reports ERROR_ALREADY_EXISTS
-    // so BCL FileSystem.CreateDirectory's default `allowExisting=true`
-    // path silently succeeds; RemoveDirectoryW reports ERROR_FILE_NOT_FOUND.
+    // step126.8 — kernel-side policy for special console file names
+    // (CONOUT$ / CONIN$ / CONERR$), volume identity, and the
+    // SetEnvironmentVariable / FormatMessage stubs. Directory changes are
+    // HostedFiles (step258).
     //
     // Console pseudo-name recognition: CreateFileW("CONOUT$") / "CONIN$" /
     // "CONERR$" must return our std-handle sentinels so subsequent
@@ -19,14 +16,6 @@ namespace OS.PAL.SharpOSHost
         public const int ERROR_SUCCESS         = 0;
         public const int ERROR_FILE_NOT_FOUND  = 2;
         public const int ERROR_ALREADY_EXISTS  = 183;
-
-        // CreateDirectoryW result code.
-        [RuntimeExport("SharpOSHost_CreateDirectory")]
-        public static int CreateDirectory() => ERROR_ALREADY_EXISTS;
-
-        // RemoveDirectoryW result code.
-        [RuntimeExport("SharpOSHost_RemoveDirectory")]
-        public static int RemoveDirectory() => ERROR_FILE_NOT_FOUND;
 
         // SetEnvironmentVariableW/A — no-op success (we don't persist env
         // writes; reads continue to return whatever the kernel reports).
@@ -97,13 +86,14 @@ namespace OS.PAL.SharpOSHost
         // Returns 1 on success (BOOL true), 0 for non-C: roots.
         // Volume label and FS type are short ASCII; fork writes them directly.
         public const uint FILE_CASE_PRESERVED_NAMES = 0x00000002;
+        public const uint VolumeSerial = 0x5A1C0DE5;
 
         [RuntimeExport("SharpOSHost_GetVolumeInformation")]
         public static int GetVolumeInformation(uint* outSerial,
                                                 uint* outMaxComp,
                                                 uint* outFsFlags)
         {
-            if (outSerial   != null) *outSerial   = 0x5A1C0DE5;
+            if (outSerial   != null) *outSerial   = VolumeSerial;
             if (outMaxComp  != null) *outMaxComp  = 255;
             if (outFsFlags  != null) *outFsFlags  = FILE_CASE_PRESERVED_NAMES;
             return 1;  // TRUE

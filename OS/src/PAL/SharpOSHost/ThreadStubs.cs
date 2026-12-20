@@ -411,6 +411,8 @@ namespace OS.PAL.SharpOSHost
         [RuntimeExport("SharpOSHost_CloseHandle")]
         public static int CloseHandle(ulong handle)
         {
+            // A file opened for writing (step258) closes its Fat32 file.
+            if (HostedFiles.TryClose(handle, out bool closed)) return closed ? 1 : 0;
             return HandleTable.Free(handle) ? 1 : 0;
         }
 
