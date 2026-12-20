@@ -127,7 +127,12 @@ AccuracyCoin. Порты CoreLib — 8.0.27; 8.0 больше не обслуж�
   пересидовать хеш строк и `Random`. Первое действие — замер: время
   `coreclr_initialize`, hello-world и старта `pwsh`, число потоков CoreCLR после
   инициализации.
-- **Оболочка:** `.DLL` с `>` или `|` не стартует (hosted).
+- **Труба для hosted-программы.** Оболочка отказывает `.DLL` с `>`, `|` и
+  аргументами (step257): `ConsoleWin32` пишет `HostedOut`/`HostedErr` прямо на
+  терминал. Нужно: `RunManagedApp` берёт концы труб вызывающего процесса, запись
+  в std-дескрипторы на время прогона — строками в них (как `Console.Out`
+  PE-приложения), `GetFileType` — PIPE; ввод — из его входной трубы; аргументы —
+  в `coreclr_execute_assembly`.
 - **Пути CoreCLR — Unix по умолчанию, машинерия Windows (отложено).** Управляемое остаётся
   Windows (CoreLib, fx, pwsh win-x64; IOCP). PAL — Unix-подобная цель, как
   pal/src: пути с `/`. Корень странностей — `HOST_WINDOWS` хоста сборки течёт в
@@ -142,8 +147,7 @@ AccuracyCoin. Порты CoreLib — 8.0.27; 8.0 больше не обслуж�
   файловых экспортов). Риск — pwsh ждёт диск `C:`. Сначала один прогон:
   управляемый патч + Unix-семантика `GetFullPathNameW`, normal-hello и pwsh.
 - **hosted:** нет `CreateProcessW`, `BCryptHash`, `K32GetProcessMemoryInfo`,
-  `msvcrt`; даты файлов 1601; в tpa.txt `StarlingProbe.dll`, которого нет на
-  образе.
+  `msvcrt`; даты файлов 1601.
 
 Вывод мимо stdout, перемешанные строки стадий и строки ядра в консоли — раздел
 «Каналы вывода программы».

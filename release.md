@@ -98,15 +98,16 @@ Ctrl+C — сигнал владельцу терминала, `CancelKeyPress`,
 
 ## 11. CoreCLR
 
-- Раскладка full: `-NoTests` — без NormalHello и Bench; `tpa.txt` —
-  StarlingProbe только когда он есть; `CoreClrProbe.RunAssembliesInSequence`
-  (мёртвый) — удалить; `CoreClrProbe` — переименовать (`CoreClrSession`).
+Сделано — `done/step257.md`: раскладка full (`-NoTests` без NormalHello и Bench;
+`tpa.txt` — только то, что лежит на ESP), мёртвый
+`RunAssembliesInSequence` удалён, `CoreClrProbe` → `CoreClrSession`; `.DLL` с
+`>` или `|` — внятный отказ оболочки вместо несостоявшегося старта.
+
 - Ctrl+C в pwsh → FailFast (режим консоли, `MapVirtualKey`).
 - `BreakHandler` pwsh после выхода → `*** halting ***`.
 - Гибель hosted-программы (Exit, необработанное, FailFast) останавливает
   систему — свойство яруса (один CoreCLR), паника с причиной (`done/step255.md`).
   Для 0.1 — так; изоляция — в donext.
-- `.DLL` с `>` или `|` не стартует.
 - PowerShell: `mkdir`/`New-Item`/удаление молча «успешны» (PAL).
 - Нет `CreateProcessW`, `BCryptHash`, `K32GetProcessMemoryInfo`, `msvcrt`;
   даты файлов 1601.

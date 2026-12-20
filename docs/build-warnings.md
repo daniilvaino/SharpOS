@@ -15,7 +15,7 @@
 | CS0649 | поля std, которые задаёт один ярус (`GcHeap.s_preemption*`, `GcRoots.ExtraRoots`, `Type.ModuleBase`, …) | std компилируется и в ядро, и в приложения; один ярус поле задаёт, другой оставляет пустым. |
 | CS0649 | `DllImportAttribute` (sdk) | Поля задаются именованными аргументами там, где атрибут стоит. |
 | CS0649 | тестовые объекты (`Probe2`, `TwoFields`) | Тесту нужна форма объекта, не значение поля. |
-| CS0649 | `ExceptionHooks.*Handler`, `SehDispatch.FrameChainAvailable` | Точка подключения, которую пока никто не занимает; флаг ставит `CoreClrProbe`, которого нет при `-SkipCoreClr`. |
+| CS0649 | `ExceptionHooks.*Handler`, `SehDispatch.FrameChainAvailable` | Точка подключения, которую пока никто не занимает; флаг ставит `CoreClrSession`, которого нет при `-SkipCoreClr`. |
 | CS0169 | статические структуры с `fixed`-буфером (`BootLog`, `PerfCounters`, `SehUnwind`, …) | Обращение только через `fixed (… = s.Buf)` Roslyn использованием не считает. |
 | CS0169, CS0414, CS0649 | поля оригинала BCL (`CultureData`, `DateTimeFormatInfo`, `TimeZoneInfo`, `Exception`) | Порт сохраняет поля оригинала; читающий их код вырезан. |
 | CS8500 | GC, рантайм, EH | Рантайм берёт указатели на управляемые типы — это его работа. |
@@ -29,6 +29,13 @@
 | Код | Что | Куда переходить |
 |---|---|---|
 | SHARPOS0001 | `AppHost.WriteString`, `WriteChar`, `WriteUInt`, `WriteHex` | Пишут мимо стандартного вывода: труба и перенаправление их не видят. Вывод программы — `Console.Write`; рисование на терминале (строка ввода, приглашение, полноэкранный интерфейс, отчёт без аллокатора) — `AppHost.Terminal`. |
+
+## Компоновщик ядра с CoreCLR
+
+| Предупреждение | Почему не устраняется |
+|---|---|
+| `lld-link: duplicate symbol` (`RhpAssignRef`, `RaiseException`, `RtlVirtualUnwind`, …) | По замыслу: ядро само реализует имена, которые есть и в форке, и в CRT; `/FORCE:MULTIPLE` оставляет первое определение, и первым всегда идёт ядро (`SharpOsObjectsFirst`, `SharpOsNativeLink.props`). |
+| `lld-link: Cannot use debug info … [LNK4099]` | Объекты CRT из splat xwin (`delete_array.obj`, `gs_cookie.obj`, …) без своих PDB. |
 
 ## Чужой код
 

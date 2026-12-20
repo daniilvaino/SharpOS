@@ -595,7 +595,7 @@ namespace OS.Boot
 #if SKIP_CORECLR
             // No runtime, so no stack for it: 16 MiB not taken and not zeroed.
             _ = bootInfo;
-            if (Probes.Diagnostics) Console.WriteLine("[boot] SKIP_CORECLR build — CoreClrProbe disabled");
+            if (Probes.Diagnostics) Console.WriteLine("[boot] SKIP_CORECLR build — CoreClrSession disabled");
 #else
             const uint BigStackSize = 16u * 1024u * 1024u;
             void* bigBuf = AllocateBigStack(BigStackSize);
@@ -618,10 +618,10 @@ namespace OS.Boot
             if (bigBuf != null &&
                 BigStack.TryInitialize(bootInfo.BigStackStubBuffer, bootInfo.BigStackStubBufferSize))
             {
-                ranBig = BigStack.RunOn(bigBuf, BigStackSize, &CoreClrProbe.RunOnBigStackThunk);
+                ranBig = BigStack.RunOn(bigBuf, BigStackSize, &global::OS.Kernel.Exec.CoreClrSession.RunOnBigStackThunk);
             }
             if (!ranBig)
-                CoreClrProbe.Run();
+                global::OS.Kernel.Exec.CoreClrSession.Run();
 #endif
         }
 

@@ -14,7 +14,7 @@
 //
 // `static readonly byte[]` is safe here: this runs in Phase 4 (FbRender
 // probe), long after GcStaticsMaterializer (Phase 2) makes the canonical
-// `static readonly T x = new T()` pattern work — same as CoreClrProbe.cs.
+// `static readonly T x = new T()` pattern work — same as CoreClrSession.cs.
 namespace OS.Hal
 {
     internal static class Font8x8

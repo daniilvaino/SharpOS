@@ -21,7 +21,7 @@
         private const uint MinBufferSize = 64;
 
         // Xsetbv parametric stub at 0x60 (96..~111). Clear of the
-        // wrmsr GS-base stub at 64..82 (CoreClrProbe) and the SehDispatch
+        // wrmsr GS-base stub at 64..82 (CoreClrSession) and the SehDispatch
         // capture block starting at 0x80=128.
         private const uint XsetbvOffset    = 0x60;
         private const uint XsetbvMinBuffer = 0x80;
@@ -112,7 +112,7 @@
         private const uint CoopSwitchMinBuffer   = 0x400;
 
         // IRETQ-resume stub. Lives at 0x300 — clear of X64Asm 0..63, the
-        // CoreClrProbe GS-base wrmsr at 64, and the SehDispatch capture
+        // CoreClrSession GS-base wrmsr at 64, and the SehDispatch capture
         // (0x80) / restore (0x200, ~0x28C) blocks. Buffer is 1024.
         private const uint ResumeOffset      = 0x300;
         private const uint ResumeMinBuffer   = 0x380;

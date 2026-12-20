@@ -9,7 +9,7 @@ namespace OS.Kernel.Threading
     // gs:[0x58][_tls_index]) for variables like t_ThreadType, which
     // distinguishes "regular managed thread" from "debugger helper",
     // "GC thread", etc. Pre-E9.b all our hosted threads shared a single
-    // global TEB (allocated once by CoreClrProbe.SetupTebFacade), so any
+    // global TEB (allocated once by CoreClrSession.SetupTebFacade), so any
     // thread that wrote t_ThreadType polluted ALL threads -> wrong
     // identity -> hot _ASSERTE chain (debugger.cpp:15558 et al).
     //
@@ -19,7 +19,7 @@ namespace OS.Kernel.Threading
     // tls_block initialised from the PE TLS template.
     //
     // Cross-references:
-    //   CoreClrProbe.SetupTebFacade -- legacy primary TEB setup, now
+    //   CoreClrSession.SetupTebFacade -- legacy primary TEB setup, now
     //     delegates to CoreClrTeb.Allocate for the main thread.
     //   Scheduler.SpawnHosted -- calls CoreClrTeb.Allocate per new thread.
     //   X64Asm.CoopSwitch -- loads IA32_GS_BASE from ContextBlock+0x08

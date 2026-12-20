@@ -4,9 +4,9 @@ using OS.Kernel.Memory;
 namespace OS.Kernel.Threading
 {
     // Per-thread environment block (TEB) facade — CoreCLR-compatible layout.
-    // Phase E2: factor TEB allocation + gs-base swap out of CoreClrProbe so
+    // Phase E2: factor TEB allocation + gs-base swap out of CoreClrSession so
     // the kernel can stand up additional TEBs (Phase E4 cooperative switch).
-    // CoreCLR's own TEB stays where it is (CoreClrProbe.SetupTebFacade)
+    // CoreCLR's own TEB stays where it is (CoreClrSession.SetupTebFacade)
     // because it carries TLS-template and _tls_index wiring this layer
     // doesn't model.
     //

@@ -4,27 +4,23 @@ using System.Runtime.InteropServices;
 using OS.Boot;
 using OS.Boot.EH;
 using OS.Hal;
+using OS.Kernel.Diagnostics;
 using OS.Kernel.Memory;
 using OS.PAL.SharpOSHost;
 using SharpOS.Std.NoRuntime;
 using static Iced.Intel.AssemblerRegisters;
 
-namespace OS.Kernel.Diagnostics
+#pragma warning disable CS0162 // Probes/Trace switches are compile-time constants: the branch a switch turns off is meant to be dead (docs/build-warnings.md)
+
+namespace OS.Kernel.Exec
 {
-    // Phase 6.1.a probe — first call to CoreCLR's coreclr_initialize from
-    // kernel boot path. Goal: trigger the first SharpOSHost_* / CrtAndEh
-    // fatal stub, get empirical signal what CoreCLR wants on init.
-    //
-    // CoreCLR linked statically into kernel image (Phase 6.1.0). Now we
-    // actually invoke it. Expected outcome: Panic.Fail с named stub message
-    // pointing к first reachable capability we have not implemented.
-    //
-    // After first panic resolved → re-run, find next. Iterate until
-    // coreclr_initialize returns S_OK (Phase 6.1.a closure criterion).
+    // Сеанс CoreCLR в ядре: C++-конструкторы, coreclr_initialize с TPA из
+    // \sharpos\tpa.txt, затем hosted-программы через coreclr_execute_assembly.
+    // CoreCLR слинкован в образ ядра статически.
     //
     // DllImport with library name "*" tells NativeAOT linker — find
     // the symbol в statically-linked binary itself, не в external DLL.
-    internal static unsafe class CoreClrProbe
+    internal static unsafe class CoreClrSession
     {
         // int coreclr_initialize(
         //     const char* exePath,
@@ -43,22 +39,6 @@ namespace OS.Kernel.Diagnostics
             byte** propertyValues,
             void** hostHandle,
             uint* domainId);
-
-        // int coreclr_create_delegate(
-        //     void* hostHandle,
-        //     unsigned int domainId,
-        //     const char* entryPointAssemblyName,    // simple name, no .dll
-        //     const char* entryPointTypeName,        // full type name
-        //     const char* entryPointMethodName,      // method name
-        //     void** delegate);                       // out: native fn ptr
-        [DllImport("*", EntryPoint = "coreclr_create_delegate", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int coreclr_create_delegate(
-            void* hostHandle,
-            uint domainId,
-            byte* entryPointAssemblyName,
-            byte* entryPointTypeName,
-            byte* entryPointMethodName,
-            void** del);
 
         // int coreclr_execute_assembly(
         //     void* hostHandle, unsigned int domainId,
@@ -123,7 +103,7 @@ namespace OS.Kernel.Diagnostics
 
         // Property keys/values for coreclr_initialize. TRUSTED_PLATFORM_ASSEMBLIES
         // is a `;`-separated list of full paths to assemblies known to the host.
-        // CoreCLR uses it for assembly resolution in coreclr_create_delegate.
+        // CoreCLR resolves assemblies against it.
         private static readonly byte[] s_propKeyTPA = new byte[] {
             (byte)'T', (byte)'R', (byte)'U', (byte)'S', (byte)'T', (byte)'E', (byte)'D', (byte)'_',
             (byte)'P', (byte)'L', (byte)'A', (byte)'T', (byte)'F', (byte)'O', (byte)'R', (byte)'M', (byte)'_',
@@ -250,9 +230,10 @@ namespace OS.Kernel.Diagnostics
         // Two targets, selector = Probes.LaunchNormalHelloCensus:
         //   true  → NormalHello.dll  (PAL/OS census probe suite, exits 42)
         //   false → PowerShellBootstrap.dll  (managed shim → PS 7.5.5)
-        // Both are always built + deployed by run_build.ps1; the toggle
-        // just picks which one execute_assembly loads. Const bool folds
-        // the unused branch to nothing at ILC time.
+        // Only a build with tests deploys NormalHello.dll (run_build.ps1), and
+        // only it runs an assembly at boot (Probes.HostedRunAtBoot); the toggle
+        // picks which one execute_assembly loads. Const bool folds the unused
+        // branch to nothing at ILC time.
         //
         // step128: PowerShellBootstrap.dll is a tiny managed shim
         // (apps_managed/PowerShellBootstrap/) that reflection-sets SystemPolicy
@@ -272,16 +253,6 @@ namespace OS.Kernel.Diagnostics
         private static readonly byte[] s_normalAppPath =
             Probes.LaunchNormalHelloCensus ? s_appPathNormalHello : s_appPathPwsh;
 
-        // Names for coreclr_create_delegate — Hello.dll's SharpOSHello.Program.Run.
-        private static readonly byte[] s_helloAsm = new byte[] {
-            (byte)'H', (byte)'e', (byte)'l', (byte)'l', (byte)'o', 0 };
-        private static readonly byte[] s_helloType = new byte[] {
-            (byte)'S', (byte)'h', (byte)'a', (byte)'r', (byte)'p', (byte)'O', (byte)'S',
-            (byte)'H', (byte)'e', (byte)'l', (byte)'l', (byte)'o', (byte)'.',
-            (byte)'P', (byte)'r', (byte)'o', (byte)'g', (byte)'r', (byte)'a', (byte)'m', 0 };
-        private static readonly byte[] s_helloMethod = new byte[] {
-            (byte)'R', (byte)'u', (byte)'n', 0 };
-
         // step 72 / Frontier-C — entry for the BigStack trampoline. The
         // whole CoreCLR session runs here on a 16 MiB pre-mapped stack
         // (reflection-mode System.Text.Json recursion outgrows a kernel
@@ -292,7 +263,7 @@ namespace OS.Kernel.Diagnostics
 
         public static void Run()
         {
-            Console.WriteLine("=== CoreClrProbe===");
+            Console.WriteLine("=== CoreClrSession ===");
 
             // First — dump CRT table layout (sentinels + first N entries)
             // WITHOUT executing.
@@ -570,106 +541,7 @@ namespace OS.Kernel.Diagnostics
                     PerfCounters.Report("census");
                     if (xr == 0 && exitCode == 42)
                         Console.WriteLine("=== NORMAL .NET PROGRAM EXECUTED (byte-for-byte) ===");
-
-                    if (Probes.SequentialAssemblyProbe)
-                        RunAssembliesInSequence(hostHandle, domainId);
                 }
-            }
-        }
-
-        // Can more than one assembly be executed in one runtime session?
-        //
-        // Everything the launcher could become depends on the answer, and today
-        // the host calls coreclr_execute_assembly exactly once with a path
-        // fixed at build time. Nobody has ever asked it twice, so "it only runs
-        // one" is an assumption, not a finding.
-        //
-        // Deliberately not judged: whatever comes back — S_OK, a failure code,
-        // a hang — is the fact we need. Written to make the answer readable,
-        // not to make it green.
-        private static void RunAssembliesInSequence(void* hostHandle, uint domainId)
-        {
-            Console.WriteLine("=== [seq] sequential assembly execution probe ===");
-
-            // The simple one twice first: it prints, returns 42 and exits
-            // cleanly, so a second failure points at the runtime rather than at
-            // whatever the app did on its way out. PowerShell goes last for the
-            // opposite reason — it tears its environment down behind it, and
-            // after that "cannot run twice" and "the shell cleaned up" would be
-            // indistinguishable.
-            fixed (byte* p1 = s_appPathNormalHello)
-            {
-                RunOne("normal-hello #1", hostHandle, domainId, p1);
-                RunOne("normal-hello #2", hostHandle, domainId, p1);
-            }
-
-            fixed (byte* p2 = s_appPathPwsh)
-                RunOne("powershell-bootstrap", hostHandle, domainId, p2);
-
-            Console.WriteLine("=== [seq] end ===");
-        }
-
-        private static void RunOne(string label, void* hostHandle, uint domainId, byte* path)
-        {
-            Console.Write("[seq] run "); Console.Write(label); Console.WriteLine(" ...");
-
-            uint exitCode = 0xFFFFFFFF;
-            int hr = coreclr_execute_assembly(
-                hostHandle, domainId,
-                argc: 0, argv: null,
-                managedAssemblyPath: path,
-                exitCode: &exitCode);
-
-            Console.Write("[seq] "); Console.Write(label);
-            Console.Write(" hr=0x"); Console.WriteHex((ulong)(uint)hr);
-            Console.Write(" exitCode="); Console.WriteInt((int)exitCode);
-            Console.WriteLine("");
-        }
-
-        // Phase 6.1.c first managed code execution. coreclr_create_delegate
-        // resolves a function pointer for `SharpOSHello.Program.Run` in
-        // Hello.dll (managed library compiled against our SPC.dll, placed at
-        // \sharpos\Hello.dll on ESP). We invoke it passing the address of
-        // SharpOSHostDiagnostics.DebugPrint as a print callback — managed
-        // code calls it to write "[managed] Hello, World" to COM1.
-        private static void RunHelloWorld(void* hostHandle, uint domainId)
-        {
-            Console.WriteLine("--- coreclr_create_delegate(Hello, SharpOSHello.Program, Run) ---");
-            void* del = null;
-            int chr;
-            fixed (byte* a = s_helloAsm)
-            fixed (byte* t = s_helloType)
-            fixed (byte* m = s_helloMethod)
-            {
-                chr = coreclr_create_delegate(hostHandle, domainId, a, t, m, &del);
-            }
-            Console.Write("create_delegate hr=0x");
-            Console.WriteHex((ulong)(uint)chr);
-            Console.Write(" del=0x");
-            Console.WriteHex((ulong)del);
-            Console.WriteLine("");
-
-            if (chr != 0 || del == null) return;
-
-            // Cast delegate to function pointer matching Hello.Program.Run signature:
-            //   int Run(IntPtr printFnPtr).
-            // No CallConvCdecl modifier — on x64 there's a single calling
-            // convention. CallConv types live in mscorlib's
-            // System.Runtime.CompilerServices, which our std doesn't have.
-            delegate* unmanaged<IntPtr, int> hello =
-                (delegate* unmanaged<IntPtr, int>)del;
-
-            // Function pointer to our [UnmanagedCallersOnly] DebugPrint.
-            delegate*<byte*, void> printFn = &SharpOSHostDiagnostics.DebugPrint;
-
-            Console.WriteLine("--- invoking managed Hello.Run ---");
-            int rv = hello((IntPtr)printFn);
-            Console.Write("Hello.Run returned ");
-            Console.WriteInt(rv);
-            Console.WriteLine("");
-            if (rv == 42)
-            {
-                Console.WriteLine("=== managed code execution VERIFIED ===");
             }
         }
 
@@ -784,7 +656,7 @@ namespace OS.Kernel.Diagnostics
 
         // Local Iced CodeWriter for the wrmsr GS_BASE stub. Same shape as
         // SehDispatch / JumpStub / BigStack writers — kept inline since
-        // CoreClrProbe owns its single tiny stub and the dependency cone
+        // CoreClrSession owns its single tiny stub and the dependency cone
         // stays narrow that way.
         private sealed class GsBaseStubBufWriter : Iced.Intel.CodeWriter
         {

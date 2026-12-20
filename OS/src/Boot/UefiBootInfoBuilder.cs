@@ -113,7 +113,7 @@ namespace OS.Boot
                 }
 
                 // X64Asm exec buffer — STI/CLI/HLT stubs (offsets 0/16/32 ×
-                // ~2 bytes), CoreClrProbe wrmsr GS_BASE shellcode (offset
+                // ~2 bytes), CoreClrSession wrmsr GS_BASE shellcode (offset
                 // 64, 18 bytes), SehDispatch capture/restore shellcode
                 // (offsets 0x80 + 0x200, ~140 bytes each), and the X64Asm
                 // stubs mapped in X64Asm.cs. 2 KiB since step169: the MSR,

@@ -629,7 +629,7 @@ absorb before E1.
 
 ### PV1 — gs base today vs. swap on context switch
 
-`OS/src/Kernel/Diagnostics/CoreClrProbe.cs:600` emits a wrmsr
+`OS/src/Kernel/Diagnostics/CoreClrSession.cs:600` emits a wrmsr
 shellcode at `AsmExecBuffer` offset 64 that writes
 `IA32_GS_BASE = 0xC0000101` once at boot to the address of the
 single-thread TEB struct. TEB layout matches §6:

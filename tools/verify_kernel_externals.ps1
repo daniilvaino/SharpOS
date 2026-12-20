@@ -65,7 +65,7 @@ $whitelist = [ordered]@{
         # [RuntimeExport]), но эти — fork-exported diagnostic / walker
         # backdoors для kernel→fork debug-calls. Не leak'и.
         '^SharpOSHost_GetCurrentFrame$',           # FrameChain walker, SehDispatch
-        '^SharpOSHost_RunCxxCtors$',               # CoreClrProbe ctor harness
+        '^SharpOSHost_RunCxxCtors$',               # CoreClrSession ctor harness
         '^SharpOSHost_GetCtorDiag$',
         '^SharpOSHost_GetCtorTable$',
         '^SharpOSHost_SetCtorLimit$',

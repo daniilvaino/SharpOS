@@ -15,7 +15,7 @@ namespace OS.PAL.SharpOSHost
     // Default profile is tuned for "PowerShell interactive UX": JIT chatter
     // and Crst lock traces (which dominate UART throughput) off, EH +
     // FileOpen on (useful for diagnosing user-visible issues). Toggle from
-    // CoreClrProbe.cs or interactively via /probe shell (when that lands).
+    // CoreClrSession.cs or interactively via /probe shell (when that lands).
     internal static class TraceGate
     {
         public static bool Jit       = false;  // [prestub] [DoPrestub] [PIBC] [JCCL*] [PSW]

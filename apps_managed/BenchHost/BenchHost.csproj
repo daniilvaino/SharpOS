@@ -8,7 +8,7 @@
     <AssemblyName>BenchHost</AssemblyName>
 
     <!-- The runtime SharpOS gives a hosted program: the properties
-         CoreClrProbe passes to coreclr_initialize. The heap limit and region
+         CoreClrSession passes to coreclr_initialize. The heap limit and region
          range are the laptop's (usable memory / 2, clamped to 1 GiB) and
          live in runtimeconfig.template.json. -->
     <ServerGarbageCollection>false</ServerGarbageCollection>

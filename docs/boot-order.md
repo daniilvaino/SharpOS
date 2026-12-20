@@ -134,7 +134,7 @@ Threading: TebFacade, Atomics, ThreadPingPong, ThreadGcRoots, Sleep,
            Event, Semaphore, AllocStress, ProcessSpawn
 NativeAotProbe.RunLate
 HandleTable.Init, AddressWait.Init
-[gated] CoreClrProbe.Run               ← размещённый CoreCLR на 16 МиБ стеке
+[gated] CoreClrSession.Run               ← размещённый CoreCLR на 16 МиБ стеке
 [gated] PostEbsBoot.Run      ← взаимоисключающи с предыдущим
 [gated] IdtPanic / ExceptionThrow      ← не возвращаются
 ```

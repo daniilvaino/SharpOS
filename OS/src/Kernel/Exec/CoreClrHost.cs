@@ -133,7 +133,7 @@ namespace OS.Kernel.Exec
         // The calling thread's own TEB (step207). CoreCLR finds its Thread*
         // through the TEB's TLS, gs-relative; the scheduler loads GS_BASE from
         // the thread's context block on every switch-in. The boot thread gets
-        // one in CoreClrProbe and the runtime's threads in Scheduler, but an
+        // one in CoreClrSession and the runtime's threads in Scheduler, but an
         // app's thread calling RunManagedApp had none: the run went on under
         // whatever GS was left, and the first switch to a runtime thread and
         // back put GS elsewhere — GetThread() null, JIT_PInvokeEnd writing to

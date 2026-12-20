@@ -8,7 +8,7 @@
     # setup does not have. Build: .\dotnet-runtime-sharpos\build_clr_sharpos.ps1 -Configuration <cfg>
     [ValidateSet("Debug", "Release")]
     [string]$ForkConfig = "Release",
-    # Kernel-only build: skip CoreCLR linking + CoreClrProbe compilation.
+    # Kernel-only build: skip CoreCLR linking + CoreClrSession compilation.
     # Resulting BOOTX64.EFI hosts no managed app — used for measuring the
     # bare kernel image size.
     [switch]$SkipCoreClr,
@@ -697,18 +697,24 @@ else {
     # в tpa.txt первыми и побеждают одноимённые из дистрибутива pwsh.
 
     # Build the normal app (stock SDK, normal references). If project missing,
-    # create a vanilla `dotnet new console`.
-    if (-not (Test-Path -LiteralPath (Join-Path $normalProj "NormalHello.csproj"))) {
-        New-Item -ItemType Directory -Force -Path $normalProj | Out-Null
-        Push-Location $normalProj; & dotnet new console -n NormalHello -o . | Out-Null; Pop-Location
-    }
-    Push-Location $normalProj; & dotnet build -c Release | Out-Null; Pop-Location
-    if (Test-Path -LiteralPath $normalDllSrc) {
-        Copy-Item -LiteralPath $normalDllSrc -Destination (Join-Path $espSharpOSDir "NormalHello.dll") -Force
-        $h = (Get-FileHash -LiteralPath $normalDllSrc -Algorithm SHA256).Hash
-        Write-Host "Prepared NormalHello.dll (stock dotnet build) sha256=$h"
-    } else {
-        Write-Warning "NormalHello.dll not found at $normalDllSrc"
+    # create a vanilla `dotnet new console`. It is the census the kernel runs at
+    # boot (Probes.HostedRunAtBoot), so a -NoTests image goes without it.
+    # Every hosted assembly below lands in tpa.txt only when it is on the ESP.
+    $tpaApps = @()
+    if (-not $NoTests) {
+        if (-not (Test-Path -LiteralPath (Join-Path $normalProj "NormalHello.csproj"))) {
+            New-Item -ItemType Directory -Force -Path $normalProj | Out-Null
+            Push-Location $normalProj; & dotnet new console -n NormalHello -o . | Out-Null; Pop-Location
+        }
+        Push-Location $normalProj; & dotnet build -c Release | Out-Null; Pop-Location
+        if (Test-Path -LiteralPath $normalDllSrc) {
+            Copy-Item -LiteralPath $normalDllSrc -Destination (Join-Path $espSharpOSDir "NormalHello.dll") -Force
+            $tpaApps += 'NormalHello'
+            $h = (Get-FileHash -LiteralPath $normalDllSrc -Algorithm SHA256).Hash
+            Write-Host "Prepared NormalHello.dll (stock dotnet build) sha256=$h"
+        } else {
+            Write-Warning "NormalHello.dll not found at $normalDllSrc"
+        }
     }
 
     # Build PowerShellBootstrap shim — managed wrapper that forces
@@ -717,6 +723,7 @@ else {
         Push-Location $psBootstrapProj; & dotnet build -c Release | Out-Null; Pop-Location
         if (Test-Path -LiteralPath $psBootstrapDllSrc) {
             Copy-Item -LiteralPath $psBootstrapDllSrc -Destination (Join-Path $espSharpOSDir "PowerShellBootstrap.dll") -Force
+            $tpaApps += 'PowerShellBootstrap'
             $bh = (Get-FileHash -LiteralPath $psBootstrapDllSrc -Algorithm SHA256).Hash
             Write-Host "Prepared PowerShellBootstrap.dll sha256=$bh"
         } else {
@@ -728,13 +735,14 @@ else {
 
     # Benchmarks (step 168): a stock console app, run from the launcher when a
     # number is wanted. Its [perf] lines and the kernel's are gathered by
-    # tools/perf_report.ps1.
+    # tools/perf_report.ps1. Tests only.
     $benchProj   = Join-Path $repoRoot "apps_managed\Bench"
     $benchDllSrc = Join-Path $benchProj "bin\Release\net10.0\Bench.dll"
-    if (Test-Path -LiteralPath (Join-Path $benchProj "Bench.csproj")) {
+    if (-not $NoTests -and (Test-Path -LiteralPath (Join-Path $benchProj "Bench.csproj"))) {
         Push-Location $benchProj; & dotnet build -c Release | Out-Null; Pop-Location
         if (Test-Path -LiteralPath $benchDllSrc) {
             Copy-Item -LiteralPath $benchDllSrc -Destination (Join-Path $espSharpOSDir "Bench.dll") -Force
+            $tpaApps += 'Bench'
             $bh = (Get-FileHash -LiteralPath $benchDllSrc -Algorithm SHA256).Hash
             Write-Host "Prepared Bench.dll sha256=$bh"
         } else {
@@ -779,6 +787,7 @@ else {
         }
         if (Test-Path -LiteralPath $probeDllSrc) {
             Copy-Item -LiteralPath $probeDllSrc -Destination (Join-Path $espSharpOSDir "StarlingProbe.dll") -Force
+            $tpaApps += 'StarlingProbe'
             $ph = (Get-FileHash -LiteralPath $probeDllSrc -Algorithm SHA256).Hash
             Write-Host "Prepared StarlingProbe.dll sha256=$ph (+$n сборок Starling)"
         } else {
@@ -821,10 +830,7 @@ else {
             [void]$tpa.Append(';C:\sharpos\pwsh\' + $_.Name)
         }
     }
-    [void]$tpa.Append(';C:\sharpos\NormalHello.dll')
-    [void]$tpa.Append(';C:\sharpos\PowerShellBootstrap.dll')
-    [void]$tpa.Append(';C:\sharpos\Bench.dll')
-    foreach ($n in $hostedFaultNames) { [void]$tpa.Append(";C:\sharpos\$n.dll") }
+    foreach ($n in $tpaApps + $hostedFaultNames) { [void]$tpa.Append(";C:\sharpos\$n.dll") }
     # Сборки Starling — по той же схеме, что pwsh: всё в TPA по имени,
     # дубликаты fx пропускаем (побеждает вариант из fx).
     if (Test-Path -LiteralPath $starlingDest) {
@@ -833,9 +839,17 @@ else {
             [void]$tpa.Append(';C:\sharpos\starling\' + $_.Name)
         }
     }
-    [void]$tpa.Append(';C:\sharpos\StarlingProbe.dll')
     [System.IO.File]::WriteAllText((Join-Path $espSharpOSDir "tpa.txt"), $tpa.ToString())
     Write-Host "Prepared \sharpos\tpa.txt (length=$($tpa.Length))"
+    # A hosted assembly this layout leaves out (a -NoTests image after a test
+    # one, Starling gone from payloads) must not stay on the ESP from before.
+    foreach ($n in @('NormalHello', 'Bench', 'StarlingProbe', 'HostedFailFast', 'HostedThrow', 'HostedExit')) {
+        $p = Join-Path $espSharpOSDir "$n.dll"
+        if (($tpaApps + $hostedFaultNames) -notcontains $n -and (Test-Path -LiteralPath $p)) {
+            Remove-Item -LiteralPath $p -Force
+            Write-Host "Removed stale hosted assembly: \sharpos\$n.dll"
+        }
+    }
 
     # PowerShell distribution. Staged from payloads\pwsh\<dist>\ rather than
     # copied by hand once, because which build is on the image decides whether its

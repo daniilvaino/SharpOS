@@ -9,7 +9,7 @@ namespace OS.PAL.SharpOSHost
     // MSVC's libcmt __chkstk reads gs:[10h] (TEB.StackLimit) and, if the
     // probed page is below that limit, enters a page-by-page zero-write
     // extension loop ("guard page expansion"). On bare metal we set the
-    // TEB.StackLimit once at boot in CoreClrProbe.SetupTebFacade; CoreCLR
+    // TEB.StackLimit once at boot in CoreClrSession.SetupTebFacade; CoreCLR
     // descends into 0x1300+ byte frames well below that snapshot, which
     // would land in the extension loop и zero memory the kernel relies on.
     //

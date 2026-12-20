@@ -166,7 +166,7 @@
         // Set-1 make-code -> ASCII, index = scancode (0x00..0x39). 0 =
         // not a printable key. static readonly byte[] is safe here
         // (Phase 4, post GcStaticsMaterializer — same as Font8x8/
-        // CoreClrProbe). Shift table = the US-QWERTY shifted glyphs.
+        // CoreClrSession). Shift table = the US-QWERTY shifted glyphs.
         private static readonly byte[] Set1Normal = new byte[0x40]
         {
             0,    0,    (byte)'1',(byte)'2',(byte)'3',(byte)'4',(byte)'5',(byte)'6', // 00-07

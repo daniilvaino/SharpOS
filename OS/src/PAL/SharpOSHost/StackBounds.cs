@@ -29,7 +29,7 @@ namespace OS.PAL.SharpOSHost
     // SharpOS is a unikernel: the whole system runs on the single
     // UEFI-provided boot stack, which lives entirely inside one UEFI
     // memory-map region (identity-mapped low memory — the same VA range
-    // CoreClrProbe.SetupTebFacade uses via &local). That region's
+    // CoreClrSession.SetupTebFacade uses via &local). That region's
     // [PhysicalStart, PhysicalStart + PageCount*4096) is the authoritative,
     // contiguous, guaranteed-mapped bound that contains every frame. We
     // return it as [limit (low), base (high)]. __chkstk is already a no-op

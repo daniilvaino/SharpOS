@@ -164,6 +164,16 @@ namespace Shell
                         builtinFirst = true;
                     }
                 }
+                // The hosted runtime writes to the terminal itself, past any
+                // pipe the stage would be handed: refused before anything
+                // starts, as arguments are (RunProgram).
+                if (EndsWith(verb, ".dll"))
+                {
+                    Write("sh: a managed program takes no pipes or redirects yet, refusing to run ");
+                    Write(verb);
+                    Write("\n");
+                    return 2;
+                }
                 verbs.Add(verb);
                 arguments.Add(args);
                 environments.Add(environment);

@@ -1126,7 +1126,7 @@ namespace OS.PAL.SharpOSHost
         // Emits "capture context" and "restore context" shellcode into
         // BootInfo.AsmExecBuffer. Layout: capture at offset 0x80, restore
         // at offset 0x200 (past X64Asm STI/CLI/HLT 0..63 and GS-base
-        // wrmsr stub from CoreClrProbe at 64..82). The bytes are baked at
+        // wrmsr stub from CoreClrSession at 64..82). The bytes are baked at
         // build time (SehDispatch.BootAsm.cs) and copied in; nothing is
         // assembled or compared at run time.
         private static void EnsureShellcode()
@@ -1346,7 +1346,7 @@ namespace OS.PAL.SharpOSHost
 
         /// <summary>
         /// Set once the hosted runtime can answer "what is this thread's Frame
-        /// chain" — after CoreClrProbe points GS at a TEB.
+        /// chain" — after CoreClrSession points GS at a TEB.
         /// </summary>
         /// <remarks>
         /// Before that, asking walks into CoreCLR's GetThreadNULLOk, which reads
@@ -1354,7 +1354,7 @@ namespace OS.PAL.SharpOSHost
         /// A kernel fault during boot then took a second fault in its own
         /// dispatch, and the log showed that one instead of the cause (step169).
         /// </remarks>
-        #pragma warning disable CS0649 // set by CoreClrProbe, which -SkipCoreClr leaves out
+        #pragma warning disable CS0649 // set by CoreClrSession, which -SkipCoreClr leaves out
         internal static bool FrameChainAvailable;
         #pragma warning restore CS0649
 
