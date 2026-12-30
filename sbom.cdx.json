@@ -1238,6 +1238,40 @@
     },
     {
       "type": "application",
+      "name": "endoh1",
+      "version": "IOCCC 2012",
+      "supplier": {
+        "name": "Yusuke Endoh"
+      },
+      "licenses": [
+        {
+          "license": {
+            "id": "CC-BY-SA-4.0"
+          }
+        }
+      ],
+      "pedigree": {
+        "notes": "IOCCC 2012 entry (ASCII SPH fluid), ported to C# as FLUID; the port stays CC BY-SA 4.0 (ShareAlike). 2012 rules: CC BY-SA 3.0; ioccc.org now states CC BY-SA 4.0. A separate app, never linked into the kernel."
+      },
+      "properties": [
+        {
+          "name": "sharpos:where",
+          "value": "apps_native/CC_BY_SA_AHEAD_WARNING_FLUID/ (FLUID)"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "website",
+          "url": "https://www.ioccc.org/2012/endoh1/"
+        },
+        {
+          "type": "vcs",
+          "url": "https://github.com/ioccc-src/winner/tree/master/2012/endoh1"
+        }
+      ]
+    },
+    {
+      "type": "application",
       "name": "TriCNES",
       "version": "d47852876b8a41589af499a54e63f267551fa7d7",
       "supplier": {

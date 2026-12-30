@@ -7,6 +7,6 @@
   <Import Project="..\sdk\FreestandingPe.props" />
 
   <ItemGroup>
-    <Compile Include="Program.cs" />
+    <Compile Include="Donut.cs" />
   </ItemGroup>
 </Project>

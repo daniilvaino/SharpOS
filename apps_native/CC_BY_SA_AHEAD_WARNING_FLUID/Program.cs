@@ -2,6 +2,17 @@
 // to SharpOS, with spatial-grid acceleration, interactive gravity tilting,
 // multiple tank scenes, and TrueColor depth/velocity foam shading.
 //
+// Licence: CC BY-SA 4.0 (LICENSE beside this file), unlike the rest of SharpOS
+// (CC0): this is an adaptation of a work under that licence, and ShareAlike
+// keeps it there. A separate application; nothing here goes into the kernel or std.
+//   Original: endoh1.c, Yusuke Endoh, IOCCC 2012 ("Most complex ASCII fluid"),
+//   https://www.ioccc.org/2012/endoh1/ ,
+//   https://github.com/ioccc-src/winner/tree/master/2012/endoh1
+//   IOCCC content: CC BY-SA 4.0 (https://www.ioccc.org/license.html; 2012 rules:
+//   CC BY-SA 3.0, which allows adaptations under 4.0).
+//   Changes: C# instead of C; spatial grid for neighbours; gravity tilting;
+//   four scenes; colour by depth and velocity; SharpOS terminal and keys.
+//
 // Keys: 1-4 scenes (Dam Break, Dual Splash, Waterfall, Funnel),
 //       arrows tilt gravity, g reset gravity, Space pause, r reset, c color/mono, q quit.
 

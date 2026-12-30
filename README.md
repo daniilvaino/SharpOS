@@ -459,10 +459,11 @@ PSReadLine работает полностью: цвета, Tab-дополнен
 - **[ManagedDoom](https://github.com/sinshu/managed-doom)** (sinshu, GPL-2.0) - играбелен, со звуком и музыкой. GPL-код изолирован в отдельном приложении и в ядро не линкуется.
 - **[MeltySynth](https://github.com/sinshu/meltysynth)** (Nobuaki Tanaka, MIT, `vendor/MeltySynth/`) - синтез MIDI по SoundFont для музыки DOOM.
 - **TimGM6mb** (Tim Brechbill, GPL-2.0, `vendor/TimGM6mb/`) - SoundFont General MIDI для музыки DOOM, `\games\TimGM6mb.sf2`.
-- **[TriCNES](https://github.com/100thCoin/TriCNES)** (Chris Siebert, MITNC-1.0 — MIT с исключением Anthropic/Claude, подмодуль; до `dbe2f7a` включительно — MIT) - эмулятор NES, точный: 146/147 на [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin), но для игр бывает медленноват.
+- **[TriCNES](https://github.com/100thCoin/TriCNES)** (Chris Siebert, MITNC-1.0 — MIT с исключением Anthropic/Claude, подмодуль; до `dbe2f7a` включительно — MIT) - эмулятор NES, точный: 147/147 на [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin), но для игр бывает медленноват.
 - **[Fami](https://github.com/RupertAvery/Fami)** (David Khristepher Santos, MIT, подмодуль) - эмулятор NES, играбелен, не идеален.
 - **[AccuracyCoin](https://github.com/100thCoin/AccuracyCoin)** (Chris Siebert, MITNC-1.0, `vendor/AccuracyCoin/`) - картридж с тестами точности NES, `\games\ACCURACYCOIN.NES`.
 - **[Famidash](https://github.com/tfdsoft/famidash)** (Team Famidash, MIT, `vendor/FamiDash/`, сборка Huge Man 1.3.0 beta с itch.io) - игра для NES, `\games\FAMIDASH.NES`.
+- **[endoh1](https://www.ioccc.org/2012/endoh1/)** (Yusuke Endoh, IOCCC 2012, CC BY-SA 4.0, `apps_native/CC_BY_SA_AHEAD_WARNING_FLUID/`) - жидкость SPH в ASCII; порт на C# — `FLUID`, под той же лицензией (ShareAlike), отдельное приложение.
 - **[json2dir](https://github.com/json2dir-guru/json2dir-aot)** (json2dir-guru, MIT, `vendor/json2dir/`) - дерево файлов по JSON: `READ tree.json | JSON2DIR`. FAT-версия: ссылки отказывают, `script` — обычный файл.
 
 ## Вендоринг и библиотеки
@@ -500,8 +501,9 @@ PSReadLine работает полностью: цвета, Tab-дополнен
 - **[ChaN FatFs](https://elm-chan.org/fsw/ff/)** (BSD-1-clause) - второй ориентир по FAT.
 - **[Cosmos](https://github.com/CosmosOS/Cosmos)** (BSD-3) - сама идея managed-ОС.
 - **[shitty](https://github.com/pg83/shitty)** (Anton Samokhvalov, MIT + GPL-3) - тесты для эмулятора терминала.
+- **[donut.c](https://www.a1k0n.net/2006/09/15/obfuscated-c-donut.html)** (Andy Sloane, a1k0n) - вращающийся бублик: `DONUT` написан по его разбору [Donut math](https://www.a1k0n.net/2011/07/20/donut-math.html), а не переводом кода.
 - **[compose-go](https://github.com/compose-spec/compose-go)** (John Barton, MIT; The Compose Specification Authors, Apache-2.0) - формат `.env` и тесты к нему: по ним написан разбор `/config/system.env`.
 
 ## Лицензия
 
-[CC0 1.0 Universal](LICENSE) - общественное достояние. Используй, изменяй и распространяй в любых целях, в том числе коммерческих.
+[CC0 1.0 Universal](LICENSE) - общественное достояние. Используй, изменяй и распространяй в любых целях, в том числе коммерческих. Исключения — чужой код под своими лицензиями (разделы выше); копилефт виден по имени папки: `GPL_AHEAD_WARNING_DOOM_managed` (GPL-2.0), `CC_BY_SA_AHEAD_WARNING_FLUID` (CC BY-SA 4.0).

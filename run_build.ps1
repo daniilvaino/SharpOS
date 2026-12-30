@@ -481,6 +481,7 @@ $licences = [ordered]@{
     'MOOS.txt'                          = 'OS\src\Hal\LICENSE-MOOS.txt'
     'font8x8.txt'                       = 'OS\src\Hal\LICENSE-font8x8.txt'
     'ManagedDoom-GPL-2.0.txt'           = 'apps_native\GPL_AHEAD_WARNING_DOOM_managed\licenses\LICENSE_ManagedDoom.txt'
+    'FLUID-endoh1-CC-BY-SA-4.0.txt'     = 'apps_native\CC_BY_SA_AHEAD_WARNING_FLUID\LICENSE'
     'TriCNES.txt'                       = 'apps_native\TriCNES\TriCNES\LICENSE'
     'Fami.txt'                          = 'apps_native\Fami\Fami\LICENSE'
     'AccuracyCoin.txt'                  = 'vendor\AccuracyCoin\LICENSE'

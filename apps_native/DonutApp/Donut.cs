@@ -1,7 +1,11 @@
-// DONUT: High-FPS port of Andy Sloane's classic spinning 3D ASCII torus
-// (donut.c) to SharpOS, with dirty-cell diff rendering, pre-cached ANSI SGR
-// escapes, wall-clock delta-time rotation, stdout redirection (`donut > file`),
-// and a built-in file I/O counter-test (`donut --bench`).
+// DONUT: a spinning 3D ASCII torus after Andy Sloane's (a1k0n) donut.c, written
+// from the maths he explains in "Donut math: how donut.c works"
+// (https://www.a1k0n.net/2011/07/20/donut-math.html; donut.c itself:
+// https://www.a1k0n.net/2006/09/15/obfuscated-c-donut.html), not translated
+// from its code. Its own renderer: dirty-cell diff rendering, pre-cached ANSI
+// SGR escapes, wall-clock delta-time rotation, stdout redirection
+// (`donut > file`), and a built-in file I/O counter-test (`donut --bench`).
+// CC0, like the rest of SharpOS.
 //
 // Keys: Space pause, c color/mono, arrows spin, +/- speed, 1/2/3 file mirror, r reset, q quit.
 
