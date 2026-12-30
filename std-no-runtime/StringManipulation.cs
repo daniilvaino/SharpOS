@@ -162,6 +162,22 @@ namespace System
             return Join(separator, value, 0, value.Length);
         }
 
+        // The params-span overload (.NET 9; step259: Meziantou.Framework.Language).
+        public static string Join(string? separator, params ReadOnlySpan<string?> value)
+        {
+            if (value.Length == 0) return "";
+            int length = 0;
+            for (int i = 0; i < value.Length; i++) length += value[i]?.Length ?? 0;
+            length += (separator?.Length ?? 0) * (value.Length - 1);
+            var builder = new System.Text.StringBuilder(length);
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (i > 0) builder.Append(separator);
+                builder.Append(value[i]);
+            }
+            return builder.ToString();
+        }
+
         public static string Join(string separator, IEnumerable<string> values)
         {
             if (values == null) return "";

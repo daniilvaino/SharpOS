@@ -44,6 +44,22 @@ namespace System
 
         public static bool IsWhiteSpace(char c) => SharpOS.Std.NoRuntime.CharHelpers.IsWhiteSpace(c);
 
+        // IsSeparator: Char.cs of System.Private.CoreLib (MIT), as it is
+        // (step259: the PowerShell lexer of Meziantou.Framework.Language.Shell).
+        public static bool IsSeparator(char c)
+        {
+            if (c <= '\x00ff')
+            {
+                // U+00a0 = NO-BREAK SPACE
+                // There is no LineSeparator or ParagraphSeparator in Latin 1 range.
+                return c == '\x0020' || c == '\x00a0';
+            }
+            System.Globalization.UnicodeCategory category = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c);
+            return category == System.Globalization.UnicodeCategory.SpaceSeparator
+                || category == System.Globalization.UnicodeCategory.LineSeparator
+                || category == System.Globalization.UnicodeCategory.ParagraphSeparator;
+        }
+
         public static bool IsUpper(char c) => c >= 'A' && c <= 'Z';
 
         public static bool IsLower(char c) => c >= 'a' && c <= 'z';

@@ -1,7 +1,11 @@
 # SharpCompress — whole library, vendored
 
-**Upstream:** https://github.com/adamhathcock/sharpcompress, tag `0.50.7`
-(commit `b4af8afe6683d019d504954a3b4e4f18b06e2cd6`, 2026-10-20), `src/SharpCompress/`.
+**Upstream:** https://github.com/adamhathcock/sharpcompress, tag `0.50.12`
+(commit `6dc071ecdd5ad2ae9a5c562e64260a3d590ce66f`, 2026-11-24), `src/SharpCompress/`.
+Step259 moved it from `0.50.7`: upstream's diff applied as a patch over the
+copy here, the marked edits untouched. Mostly hardening against hostile
+archives — bounded LZMA/LZMA2/Deflate dictionaries (`Common/DictionarySizeLimits.cs`),
+TAR/7z/Zip64 size checks, stalled BZip2 states — and solid 7z Deflate.
 **License:** MIT — © Adam Hathcock; `LICENSE.txt` as upstream ships it, which also
 carries the Bouncy Castle (MIT) notice. Parts the upstream README credits:
 Zstandard from ZstdSharp (oleg-st, MIT), XZ from XZ.NET (sambott, MIT), 7-Zip from

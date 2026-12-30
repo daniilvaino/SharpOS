@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using SharpCompress.Common;
 using SharpCompress.Compressors.LZMA.LZ;
 using SharpCompress.IO;
 
@@ -54,6 +55,7 @@ public partial class LzmaStream : Stream, IStreamStack, IAsyncDisposable
         if (!isLzma2)
         {
             _dictionarySize = BinaryPrimitives.ReadInt32LittleEndian(properties.AsSpan(1));
+            DictionarySizeLimits.Validate(_dictionarySize, DictionarySizeLimits.Lzma, "LZMA");
             _decoder = new Decoder();
             _decoder.SetDecoderProperties(properties);
             Properties = properties;
@@ -75,7 +77,9 @@ public partial class LzmaStream : Stream, IStreamStack, IAsyncDisposable
 
             Properties = new byte[1];
             _availableBytes = 0;
-            _outWindow.Create(_dictionarySize);
+            // Keep the declared window for ring positions and match distances, but limit storage
+            // as history grows. A small stream need not fill its declared window.
+            _outWindow.Create(_dictionarySize, DictionarySizeLimits.Lzma2);
         }
     }
 

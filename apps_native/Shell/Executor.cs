@@ -100,10 +100,11 @@ namespace Shell
             // A stage's redirects in order (step212); null: none.
             var redirects = new List<List<Redirection>>();
             // A builtin with output may start the pipeline (`echo x > f`,
-            // `ls | PIPECNT`): the shell runs it itself, its text going on as
+            // `ls | SAMPLE_PIPECNT`): the shell runs it itself, its text going on as
             // a string per line. `cat FILE` there is READ FILE — the file
             // streams instead of being gathered.
             bool builtinFirst = false;
+            bool builtinObjects = false;
             for (int k = 0; k < stages.Count; k++)
             {
                 Stage stage = stages[k];
@@ -136,7 +137,8 @@ namespace Shell
                 }
                 if (IsBuiltinName(verb))
                 {
-                    if (!WritesText(verb))
+                    bool obj = WritesObjects(verb, args);
+                    if (!obj && !WritesText(verb))
                     {
                         Write("sh: ");
                         Write(verb);
@@ -162,6 +164,7 @@ namespace Shell
                     else
                     {
                         builtinFirst = true;
+                        builtinObjects = obj;
                     }
                 }
                 // The hosted runtime writes to the terminal itself, past any
@@ -187,7 +190,7 @@ namespace Shell
                 if (stage.Redirects != null)
                     foreach (Redirection r in stage.Redirects)
                     {
-                        if (builtinFirst && k == 0 && (r.Number != 1 || r.CopyOf > 0))
+                        if (builtinFirst && !builtinObjects && k == 0 && (r.Number != 1 || r.CopyOf > 0))
                         {
                             Write("sh: `");
                             Write(r.Written);
@@ -286,6 +289,35 @@ namespace Shell
 
             Process.ForegroundJobStarted();
 
+            // Object builtins set up their output + stdtext ends BEFORE Pipe.Show starts
+            // so the screen reader consumes both streams concurrently (just like a program).
+            PipeWriteEnd builtinOutput = null;
+            PipeWriteEnd builtinText = null;
+            var builtinOwned = new List<PipeWriteEnd>();
+            if (builtinFirst && builtinObjects && !failed)
+            {
+                try
+                {
+                    var ends = new List<(int, PipeWriteEnd)>();
+                    builtinOutput = HandOut(redirects[0], Natural(0, count, pairs, builtinOwned, count == 1 ? shown : null),
+                                            sideStarted, sidePairs, builtinOwned, ends);
+                    if (count == 1) ShowText(ends, builtinOwned, shown);
+                    foreach ((int number, PipeWriteEnd end) in ends)
+                        if (number == SharpOS.Std.Pipes.Pipe.TextEnd) builtinText = end;
+                }
+                catch (System.Exception e) when (e is System.InvalidOperationException || e is SharpOS.Std.Pipes.PipeException)
+                {
+                    Write("sh: ");
+                    Write(e.Message);
+                    Write("\n");
+                    code = 126;
+                    failedStage = verbs[0];
+                    failed = true;
+                    foreach (PipeWriteEnd made in builtinOwned) made.Dispose();
+                    builtinOwned.Clear();
+                }
+            }
+
             // The screen's pipes are read while the stages run; from before a
             // builtin first writes: the last stage waits for no one. One whose
             // stage did not start ends at once (its end was closed above).
@@ -318,28 +350,49 @@ namespace Shell
                 showing.Add(System.Threading.Tasks.Task.Run(() => SharpOS.Std.Pipes.Pipe.Show(streams, inspector)));
             }
 
-            // The builtin runs once the stages after it are up: its text has
+            // The builtin runs once the stages after it are up: its output has
             // somewhere to go, however much of it there is.
             int builtinCode = 0;
             if (builtinFirst && !failed)
             {
-                var owned = new List<PipeWriteEnd>();
-                try
+                if (builtinObjects)
                 {
-                    PipeWriteEnd output = HandOut(redirects[0], Natural(0, count, pairs, owned, null),
-                                                  sideStarted, sidePairs, owned, new List<(int, PipeWriteEnd)>());
-                    builtinCode = RunBuiltinStage(verbs[0], arguments[0], output);
+                    try
+                    {
+                        builtinCode = RunObjectBuiltinStage(verbs[0], arguments[0], builtinOutput, builtinText);
+                    }
+                    catch (System.Exception e) when (e is System.InvalidOperationException || e is SharpOS.Std.Pipes.PipeException)
+                    {
+                        Write("sh: ");
+                        Write(e.Message);
+                        Write("\n");
+                        builtinCode = 126;
+                    }
+                    finally
+                    {
+                        foreach (PipeWriteEnd made in builtinOwned) made.Dispose();
+                    }
                 }
-                catch (System.Exception e) when (e is System.InvalidOperationException || e is SharpOS.Std.Pipes.PipeException)
+                else
                 {
-                    Write("sh: ");
-                    Write(e.Message);
-                    Write("\n");
-                    builtinCode = 126;
-                }
-                finally
-                {
-                    foreach (PipeWriteEnd made in owned) made.Dispose();
+                    var owned = new List<PipeWriteEnd>();
+                    try
+                    {
+                        PipeWriteEnd output = HandOut(redirects[0], Natural(0, count, pairs, owned, null),
+                                                      sideStarted, sidePairs, owned, new List<(int, PipeWriteEnd)>());
+                        builtinCode = RunBuiltinStage(verbs[0], arguments[0], output);
+                    }
+                    catch (System.Exception e) when (e is System.InvalidOperationException || e is SharpOS.Std.Pipes.PipeException)
+                    {
+                        Write("sh: ");
+                        Write(e.Message);
+                        Write("\n");
+                        builtinCode = 126;
+                    }
+                    finally
+                    {
+                        foreach (PipeWriteEnd made in owned) made.Dispose();
+                    }
                 }
             }
 

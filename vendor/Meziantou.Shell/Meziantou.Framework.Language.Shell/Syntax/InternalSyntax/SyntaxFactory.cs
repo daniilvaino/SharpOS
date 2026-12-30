@@ -54,21 +54,34 @@ internal static class SyntaxFactory
     public static GreenToken BadToken(GreenNode? leading, string text, GreenNode? trailing)
         => (GreenToken)new GreenToken((int)SyntaxKind.BadToken, text, leading, trailing, isMissing: false).AsSkippedText();
 
-    public static GreenTrivia Trivia(SyntaxKind kind, string text)
+    public static GreenTrivia Trivia(SyntaxKind kind, string text) => GetCommonTrivia(kind, text) ?? new GreenTrivia((int)kind, text);
+
+    /// <summary>Creates trivia from a run of the source text, allocating its text only when the trivia is not shared.</summary>
+    public static GreenTrivia Trivia(SyntaxKind kind, ReadOnlySpan<char> text) => GetCommonTrivia(kind, text) ?? new GreenTrivia((int)kind, text.ToString());
+
+    private static GreenTrivia? GetCommonTrivia(SyntaxKind kind, ReadOnlySpan<char> text)
     {
-        if (kind == SyntaxKind.WhitespaceTrivia && CommonTrivia.TryGetValue(text, out var whitespace))
-            return whitespace;
+        // SharpOS cut: no AlternateLookup (a .NET 9 API) in our std; the table is seven fixed runs, so the span is
+        // compared with its keys directly, still without allocating.
+        if (kind == SyntaxKind.WhitespaceTrivia)
+        {
+            foreach (var pair in CommonTrivia)
+            {
+                if (text.SequenceEqual(pair.Key.AsSpan()))
+                    return pair.Value;
+            }
+        }
 
         if (kind == SyntaxKind.EndOfLineTrivia)
         {
-            if (string.Equals(text, "\n", StringComparison.Ordinal))
+            if (text is "\n")
                 return LineFeedTrivia;
 
-            if (string.Equals(text, "\r\n", StringComparison.Ordinal))
+            if (text is "\r\n")
                 return CarriageReturnLineFeedTrivia;
         }
 
-        return new GreenTrivia((int)kind, text);
+        return null;
     }
 
     public static GreenNode? List(ReadOnlySpan<GreenNode?> items) => Meziantou.Framework.Language.InternalSyntax.SyntaxList.List(items);

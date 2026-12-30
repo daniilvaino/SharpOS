@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Meziantou.Framework.Language.Syntax;
 
 namespace Meziantou.Framework.Language;
@@ -56,7 +57,7 @@ public abstract class SyntaxTree
     /// A language that keeps its diagnostics in a list of its own rather than on the nodes overrides this, so that a
     /// caller holding the tree through this type still sees them.
     /// </remarks>
-    public virtual IReadOnlyList<Diagnostic> GetDiagnostics()
+    public virtual ImmutableArray<Diagnostic> GetDiagnostics()
     {
         var root = GetRoot();
 
@@ -88,7 +89,7 @@ public abstract class SyntaxTree
 
     /// <summary>Describes how <paramref name="oldTree"/> would have to change to become this one.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="oldTree"/> is <see langword="null"/>.</exception>
-    public virtual IReadOnlyList<TextChange> GetChanges(SyntaxTree oldTree)
+    public virtual ImmutableArray<TextChange> GetChanges(SyntaxTree oldTree)
     {
         ArgumentNullException.ThrowIfNull(oldTree);
 
@@ -96,8 +97,24 @@ public abstract class SyntaxTree
     }
 
     /// <summary>Gets the ranges of this tree that differ from <paramref name="oldTree"/>.</summary>
+    /// <remarks>The spans are the ones of the text of this tree. Where text was removed and nothing replaces it, the span is empty.</remarks>
     /// <exception cref="ArgumentNullException"><paramref name="oldTree"/> is <see langword="null"/>.</exception>
-    public virtual IReadOnlyList<TextSpan> GetChangedSpans(SyntaxTree oldTree) => [.. GetChanges(oldTree).Select(change => change.Span)];
+    public virtual ImmutableArray<TextSpan> GetChangedSpans(SyntaxTree oldTree)
+    {
+        var changes = GetChanges(oldTree);
+        var result = ImmutableArray.CreateBuilder<TextSpan>(changes.Length);
+
+        // The changes are in source order, and their spans are the ones of the old text
+        var delta = 0;
+        foreach (var change in changes)
+        {
+            var newLength = change.NewText?.Length ?? 0;
+            result.Add(new TextSpan(change.Span.Start + delta, newLength));
+            delta += newLength - change.Span.Length;
+        }
+
+        return result.MoveToImmutable();
+    }
 
     /// <summary>Determines whether the two trees have the same structure and text.</summary>
     public virtual bool IsEquivalentTo([NotNullWhen(true)] SyntaxTree? other) => other is not null && GetRoot().IsEquivalentTo(other.GetRoot());

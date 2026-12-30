@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- A test stage: in the build with tests only (tools/Apps.ps1). -->
-    <SharpOsCategory>tests</SharpOsCategory>
+    <!-- The name on the image (tools/Apps.ps1): a sample, in every build. -->
+    <SharpOsName>sample_pipespy</SharpOsName>
   </PropertyGroup>
 
   <!-- The freestanding win-x64 PE recipe every AOT app uses. -->

@@ -5,7 +5,7 @@ using SharpOS.Std.Pipes;
 
 namespace PipeApps
 {
-    // PIPECNT.EXE — counts the messages on the standard input. It has no class
+    // SAMPLE_PIPECNT.EXE — counts the messages on the standard input. It has no class
     // for them: it reads whatever comes through views.
     internal static unsafe class AppEntry
     {

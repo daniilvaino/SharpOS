@@ -94,7 +94,7 @@ expect 0 AOTTESTS.EXE --gc-stress 16 4
 expect 0 AOTTESTS.EXE --gc-stress 1 1 --pipe-stress 1
 expect 0 AOTTESTS.EXE --gc-stress 1 1 --dynamic
 SAMPLE_PIPEGEN 5
-SAMPLE_PIPEGEN 1000 | PIPEFILT 3 | PIPECNT
+SAMPLE_PIPEGEN 1000 | SAMPLE_PIPEFILT 3 | SAMPLE_PIPECNT
 SAMPLE_PIPEGEN 20 | KQL 'where Level == 4'
 SAMPLE_PIPEGEN 100 | KQL 'where Level >= 3 | summarize n = count() by Level | sort by Level asc'
 expect 2 KQL.EXE 'where Levl > 1'

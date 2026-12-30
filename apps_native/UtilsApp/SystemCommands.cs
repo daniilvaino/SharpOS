@@ -24,35 +24,16 @@ namespace UtilsApp
 
     internal static class SystemCommands
     {
-        // ps: a table on the screen, objects into a pipe.
+        // ps: ProcessRow objects on stdout (NotForTerminal -> Inspector + pipes),
+        // formatted table on stdtext (DescribesOutput -> screen & `ps 3>&1 >&-`).
         public static int Ps(string[] args)
         {
-            var options = new Options("ps — the running processes: a table on the screen, objects into a pipe");
+            var options = new Options("ps — the running processes as objects (table on the screen, ProcessRow into a pipe)");
             options.Parse(args, "", "");
             if (options.Failed || options.Words.Count > 0) return options.Refuse();
 
             RunningProcess[] running = Process.Running();
-            if (Pipe.OutputIsTerminal)
-            {
-                Console.WriteLine("   PID   PPID      GROUP FG THR     HEAP      TIME NAME");
-                foreach (RunningProcess p in running)
-                {
-                    var line = new StringBuilder();
-                    line.Append(p.Id.ToString().PadLeft(6)).Append(' ');
-                    line.Append(p.Parent.ToString().PadLeft(6)).Append(' ');
-                    line.Append(p.Group.ToString("x").PadLeft(10)).Append(' ');
-                    line.Append(p.Foreground ? " *" : "  ").Append(' ');
-                    line.Append(p.Threads.ToString().PadLeft(3)).Append(' ');
-                    line.Append(((p.HeapBytes / 1024).ToString() + "K").PadLeft(8)).Append(' ');
-                    line.Append(Elapsed(p.Milliseconds).PadLeft(9)).Append(' ');
-                    line.Append(p.Name);
-                    if (p.Ending) line.Append(" (ending)");
-                    Console.WriteLine(line.ToString());
-                }
-                return 0;
-            }
-
-            using PipeWriter<ProcessRow> output = Pipe.Write<ProcessRow>();
+            using PipeWriter<ProcessRow> output = Pipe.Write<ProcessRow>(PipeHints.NotForTerminal);
             foreach (RunningProcess p in running)
                 output.Copy(new ProcessRow
                 {
@@ -66,6 +47,24 @@ namespace UtilsApp
                     HeapKiB = p.HeapBytes / 1024,
                     Milliseconds = p.Milliseconds,
                 });
+
+            Pipe.TextHints = PipeHints.DescribesOutput;
+            Pipe.Text.Write("   PID   PPID      GROUP FG THR     HEAP      TIME NAME\n");
+            foreach (RunningProcess p in running)
+            {
+                var line = new StringBuilder();
+                line.Append(p.Id.ToString().PadLeft(6)).Append(' ');
+                line.Append(p.Parent.ToString().PadLeft(6)).Append(' ');
+                line.Append(p.Group.ToString("x").PadLeft(10)).Append(' ');
+                line.Append(p.Foreground ? " *" : "  ").Append(' ');
+                line.Append(p.Threads.ToString().PadLeft(3)).Append(' ');
+                line.Append(((p.HeapBytes / 1024).ToString() + "K").PadLeft(8)).Append(' ');
+                line.Append(Elapsed(p.Milliseconds).PadLeft(9)).Append(' ');
+                line.Append(p.Name);
+                if (p.Ending) line.Append(" (ending)");
+                line.Append('\n');
+                Pipe.Text.Write(line.ToString());
+            }
             return 0;
         }
 

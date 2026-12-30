@@ -227,6 +227,23 @@ namespace System
             return found < 0 ? default : array[found];
         }
 
+        // Array.cs of System.Private.CoreLib (MIT), ThrowHelper spelled out
+        // (step259: Meziantou.Framework.Language).
+        public static bool TrueForAll<T>(T[] array, Predicate<T> match)
+        {
+            if (array == null) throw new ArgumentNullException(nameof(array));
+            if (match == null) throw new ArgumentNullException(nameof(match));
+
+            for (int i = 0; i < array.Length; i++)
+            {
+                if (!match(array[i]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         public static int FindIndex<T>(T[] array, Predicate<T> match)
         {
             if (array == null) throw new ArgumentNullException(nameof(array));

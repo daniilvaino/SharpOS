@@ -321,7 +321,7 @@ namespace SharpOS.Std.Pipes
         // A writer of text to a screen pipe: each write a message as it is,
         // no line to wait for — a prompt shows before its input, a frame
         // drawn by moving the cursor shows at all.
-        private static TextWriter ScreenTextWriter(int handle, string what)
+        internal static TextWriter ScreenTextWriter(int handle, string what)
         {
             PipeTransport.Attributes(handle, (uint)PipeAttributes.TerminalText, (uint)PipeAttributes.TerminalText, out _);
             return new PipeScreenWriter(OpenWriter<string>(handle, what));

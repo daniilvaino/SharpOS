@@ -22,14 +22,16 @@ internal sealed class SyntaxTokenWithValue<TValue> : SyntaxToken
 
     public override string ValueText { get; }
 
+    internal TValue TypedValue => _value;
+
     internal override object? GetValue() => _value;
 
     internal override SyntaxToken WithTrivia(GreenNode? leadingTrivia, GreenNode? trailingTrivia)
-        => new SyntaxTokenWithValue<TValue>(RawKind, Text, _value, ValueText, leadingTrivia, trailingTrivia, IsMissing, GetDiagnostics(), GetAnnotations());
+        => new SyntaxTokenWithValue<TValue>(RawKind, Text, _value, ValueText, leadingTrivia, trailingTrivia, IsMissing, DiagnosticMapper.MapTrivia(this, leadingTrivia, trailingTrivia), GetAnnotations()).KeepSkippedText(this);
 
     internal override GreenNode SetDiagnostics(SyntaxDiagnosticInfo[]? diagnostics)
-        => new SyntaxTokenWithValue<TValue>(RawKind, Text, _value, ValueText, LeadingTrivia, TrailingTrivia, IsMissing, diagnostics, GetAnnotations());
+        => new SyntaxTokenWithValue<TValue>(RawKind, Text, _value, ValueText, LeadingTrivia, TrailingTrivia, IsMissing, diagnostics, GetAnnotations()).KeepSkippedText(this);
 
     internal override GreenNode SetAnnotations(SyntaxAnnotation[]? annotations)
-        => new SyntaxTokenWithValue<TValue>(RawKind, Text, _value, ValueText, LeadingTrivia, TrailingTrivia, IsMissing, GetDiagnostics(), annotations);
+        => new SyntaxTokenWithValue<TValue>(RawKind, Text, _value, ValueText, LeadingTrivia, TrailingTrivia, IsMissing, GetDiagnostics(), annotations).KeepSkippedText(this);
 }

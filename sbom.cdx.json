@@ -330,7 +330,7 @@
       "type": "library",
       "name": "System.Collections.Immutable",
       "version": "10.0.16",
-      "description": "ImmutableStack<T> only.",
+      "description": "ImmutableStack<T>, ImmutableArray<T> with its Builder, ImmutableCollectionsMarshal.",
       "licenses": [
         {
           "license": {
@@ -339,7 +339,7 @@
         }
       ],
       "pedigree": {
-        "notes": "From dotnet-runtime-sharpos (v10.0.8; the library's sources are the same at v10.0.16); [DebuggerTypeProxy] cut; std-no-runtime/Collections/Immutable/Immutable.SharpOS.cs."
+        "notes": "From dotnet-runtime-sharpos (v10.0.8; the library's sources are the same at v10.0.16); cuts ([DebuggerTypeProxy], [CollectionBuilder] of ImmutableList, SortedSet<int> in RemoveRange) listed in std-no-runtime/Collections/Immutable/Immutable.SharpOS.cs."
       },
       "properties": [
         {
@@ -494,7 +494,7 @@
       "type": "library",
       "bom-ref": "sharpcompress",
       "name": "SharpCompress",
-      "version": "0.50.7",
+      "version": "0.50.12",
       "supplier": {
         "name": "Adam Hathcock"
       },
@@ -505,7 +505,7 @@
           }
         }
       ],
-      "purl": "pkg:nuget/SharpCompress@0.50.7",
+      "purl": "pkg:nuget/SharpCompress@0.50.12",
       "externalReferences": [
         {
           "type": "vcs",
@@ -515,10 +515,10 @@
       "pedigree": {
         "commits": [
           {
-            "uid": "b4af8afe6683d019d504954a3b4e4f18b06e2cd6"
+            "uid": "6dc071ecdd5ad2ae9a5c562e64260a3d590ce66f"
           }
         ],
-        "notes": "src/SharpCompress at tag 0.50.7; cuts in vendor/SharpCompress/PROVENANCE.md. Not MIT throughout: DotNetZip (MS-PL), JZlib (BSD-3-Clause) and zlib parts inside, found by ScanCode (step229)."
+        "notes": "src/SharpCompress at tag 0.50.12; cuts in vendor/SharpCompress/PROVENANCE.md. Not MIT throughout: DotNetZip (MS-PL), JZlib (BSD-3-Clause) and zlib parts inside, found by ScanCode (step229)."
       },
       "components": [
         {
@@ -643,7 +643,7 @@
     {
       "type": "library",
       "name": "Iced",
-      "version": "1.21.0",
+      "version": "1.22.0",
       "supplier": {
         "name": "icedland"
       },
@@ -654,7 +654,7 @@
           }
         }
       ],
-      "purl": "pkg:nuget/Iced@1.21.0",
+      "purl": "pkg:nuget/Iced@1.22.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -662,7 +662,7 @@
         }
       ],
       "pedigree": {
-        "notes": "C# tree src/csharp/Intel/Iced at v1.21.0 (matched by file hashes), NO_EVEX."
+        "notes": "C# tree src/csharp/Intel/Iced at v1.22.0 (cae65b1), NO_EVEX."
       },
       "properties": [
         {
@@ -674,7 +674,7 @@
     {
       "type": "library",
       "name": "PeNet",
-      "version": "6.1.2",
+      "version": "6.1.3",
       "supplier": {
         "name": "Stefan Hausotte"
       },
@@ -685,7 +685,7 @@
           }
         }
       ],
-      "purl": "pkg:nuget/PeNet@6.1.2",
+      "purl": "pkg:nuget/PeNet@6.1.3",
       "externalReferences": [
         {
           "type": "vcs",
@@ -695,10 +695,10 @@
       "pedigree": {
         "commits": [
           {
-            "uid": "3bcbdc92f9"
+            "uid": "bb3e5a793cf9e9f0d8f1a24a4b049d91cb80d204"
           }
         ],
-        "notes": "main snapshot 2026-07-15 (3bcbdc92f9): library sources as at v6.1.2, only PeNet.csproj differs; cuts in vendor/PeNet/PROVENANCE.md."
+        "notes": "Library sources as at v6.1.3 (identical to v6.1.2 and to the main snapshot 3bcbdc92f9 of 2026-07-15; only PeNet.csproj differs); cuts in vendor/PeNet/PROVENANCE.md."
       },
       "properties": [
         {
@@ -892,7 +892,7 @@
     {
       "type": "library",
       "name": "Meziantou.Framework.Language.Shell",
-      "version": "3.0.5",
+      "version": "3.0.15",
       "supplier": {
         "name": "Gérald Barré"
       },
@@ -903,7 +903,7 @@
           }
         }
       ],
-      "purl": "pkg:nuget/Meziantou.Framework.Language.Shell@3.0.5",
+      "purl": "pkg:nuget/Meziantou.Framework.Language.Shell@3.0.15",
       "externalReferences": [
         {
           "type": "vcs",
@@ -913,7 +913,7 @@
       "pedigree": {
         "commits": [
           {
-            "uid": "aebd59eee3f7ca8ca956aafdcb5e82567c43b80e"
+            "uid": "b16f359315d61eb7155ef7ee22eee7c96f34a3d6"
           }
         ],
         "notes": "With Meziantou.Framework.Language. Cuts in vendor/Meziantou.Shell/PROVENANCE.md."
@@ -1239,14 +1239,15 @@
     {
       "type": "application",
       "name": "TriCNES",
-      "version": "3681e1b8fce09a01f279f829a6775a69f244a91c",
+      "version": "d47852876b8a41589af499a54e63f267551fa7d7",
       "supplier": {
         "name": "Chris Siebert"
       },
       "licenses": [
         {
           "license": {
-            "id": "MIT"
+            "name": "LicenseRef-MITNC-1.0",
+            "url": "https://github.com/100thCoin/TriCNES/blob/main/LICENSE"
           }
         }
       ],
@@ -1266,7 +1267,7 @@
     {
       "type": "application",
       "name": "Fami",
-      "version": "6dd27bd360b8ae48b51a95882f9920ec3e8391f3",
+      "version": "18a7420ae38926a4419511576b62bca252d5832d",
       "supplier": {
         "name": "David Khristepher Santos"
       },
@@ -1293,21 +1294,22 @@
     {
       "type": "data",
       "name": "AccuracyCoin",
-      "version": "b037b4180fdf1c4d35898bc511afc1046a9e6737",
+      "version": "725a87f04f9162a46c665d032056f3b1858281cb",
       "supplier": {
         "name": "Chris Siebert"
       },
       "licenses": [
         {
           "license": {
-            "id": "MIT"
+            "name": "LicenseRef-MITNC-1.0",
+            "url": "https://github.com/100thCoin/AccuracyCoin/blob/main/LICENSE"
           }
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "291e8572219a205aa96cc6c4376b1db26bdb1abc3ec63db38c0eefb067b729f8"
+          "content": "f85ef400ac80ef827934bdb700040edf3185fa2f2f0f3333e719293dcfc57c0f"
         }
       ],
       "properties": [

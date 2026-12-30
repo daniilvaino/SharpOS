@@ -358,11 +358,12 @@ namespace Shell
             }
 
             bool builtin = IsBuiltinName(stage.Verb);
+            bool objectBuiltin = builtin && WritesObjects(stage.Verb, stage.Arguments);
             bool pipeline = stage.Redirects != null || stage.InputFile != null
                             || (stage.Verb == "env" && EnvStartsProgram(stage.Arguments))
                             || stage.Environment != null && !builtin
-                            || (CanShow && !builtin && !EndsWith(stage.Verb, ".dll"))
-                            || (HasEnds && !_capturing && (!builtin || WritesText(stage.Verb)));
+                            || (CanShow && ((!builtin && !EndsWith(stage.Verb, ".dll")) || objectBuiltin))
+                            || (HasEnds && !_capturing && (!builtin || WritesText(stage.Verb) || objectBuiltin));
             if (pipeline) return RunPipeline(new List<Stage> { stage });
             if (Inspector == null || _capturing || !WritesText(stage.Verb)) return RunBuiltin(stage.Verb, stage.Arguments);
             Inspector.Begin(Describe(new List<string> { stage.Verb }, new List<List<string>> { stage.Arguments }));

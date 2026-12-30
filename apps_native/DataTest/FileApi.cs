@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using SharpOS.AppSdk;
+using SharpOS.Std.Pipes;
 
 namespace DataApps
 {
@@ -91,19 +92,37 @@ namespace DataApps
             Check("24: DriveInfo: a MiB written takes a MiB, deleted gives it back (" + free.ToString() + " / " + after.ToString() + " / " + back.ToString() + ")",
                   drive.TotalSize > 0 && exact);
 
-            List<string> ls = Lines("ls -l t24");
+            bool sizeObj = false, dirObj = false;
+            foreach (View v in Pipe.From("ls -l t24"))
+            {
+                string name = (string)v["Name"];
+                if ((bool)v["IsDirectory"] && string.Equals(name, "sub", StringComparison.OrdinalIgnoreCase)) dirObj = true;
+                if (!(bool)v["IsDirectory"] && (long)v["Size"] == 204817 && string.Equals(name, "big.bin", StringComparison.OrdinalIgnoreCase)) sizeObj = true;
+            }
+            Check("24: sh: ls -l emits DirEntry objects with sizes and directories", sizeObj && dirObj);
+
+            List<string> ls = Lines("ls -l t24 3>&1 >&-");
             bool sizeShown = false, dirShown = false;
             foreach (string l in ls)
             {
                 if (l.IndexOf("<DIR>") >= 0 && l.EndsWith("sub/", StringComparison.OrdinalIgnoreCase)) dirShown = true;
                 if (l.IndexOf(" 204817 ") >= 0 && l.EndsWith("big.bin", StringComparison.OrdinalIgnoreCase)) sizeShown = true;
             }
-            Check("24: sh: ls -l shows sizes and directories", sizeShown && dirShown);
+            Check("24: sh: ls -l 3>&1 >&- shows sizes and directories", sizeShown && dirShown);
             Check("24: sh: cp -r copies the tree",
                   Sh("cp -r t24 t24c") == 0 && SameBytes(File.ReadAllBytes("t24c/sub/big copy.bin"), big)
                   && File.ReadAllText("t24c/a longer name.txt") == "gamma");
-            List<string> df = Lines("df");
-            Check("24: sh: df", df.Count == 2 && df[1].EndsWith("%"));
+
+            int dfCount = 0;
+            bool dfOk = false;
+            foreach (View v in Pipe.From("df"))
+            {
+                dfCount++;
+                dfOk = (string)v["Volume"] == "/" && (long)v["SizeBytes"] > 0 && (long)v["FreeBytes"] >= 0;
+            }
+            Check("24: sh: df emits VolumeInfo object", dfCount == 1 && dfOk);
+            List<string> df = Lines("df 3>&1 >&-");
+            Check("24: sh: df 3>&1 >&-", df.Count == 2 && df[1].EndsWith("%"));
 
             Directory.Delete(Root, true);
             Directory.Delete("t24c", true);

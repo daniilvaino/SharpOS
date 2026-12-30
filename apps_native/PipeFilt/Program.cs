@@ -5,7 +5,7 @@ using SharpOS.Std.Pipes;
 
 namespace PipeApps
 {
-    // PIPEFILT.EXE min — a stage: the records of level min and up, from the
+    // SAMPLE_PIPEFILT.EXE min — a stage: the records of level min and up, from the
     // standard input on to the standard output, each block as it came.
     internal static unsafe class AppEntry
     {
@@ -20,7 +20,7 @@ namespace PipeApps
 
         private static int Run(string[] args)
         {
-            if (!NumberArg.TryFirst(args, "PIPEFILT", "PIPEFILT [min] — the records of level min (0) and up", 0, out long level, out int exit))
+            if (!NumberArg.TryFirst(args, "SAMPLE_PIPEFILT", "SAMPLE_PIPEFILT [min] — the records of level min (0) and up", 0, out long level, out int exit))
                 return exit;
             int min = (int)level;
             Pipe.Read<LogEntry>().Where(e => e.Level >= min).WriteTo();

@@ -5,7 +5,7 @@ using SharpOS.Std.Pipes;
 
 namespace PipeApps
 {
-    // VIEWFILT min — a test stage with no class of its own (step197): passes
+    // SAMPLE_VIEWFILT min — a stage with no class of its own (step197): passes
     // on, untranslated, the messages whose Level is at least min.
     internal static unsafe class AppEntry
     {
@@ -20,7 +20,7 @@ namespace PipeApps
 
         private static int Run(string[] args)
         {
-            if (!NumberArg.TryFirst(args, "VIEWFILT", "VIEWFILT [min] — the messages whose Level is min (0) or more", 0, out long min, out int exit))
+            if (!NumberArg.TryFirst(args, "SAMPLE_VIEWFILT", "SAMPLE_VIEWFILT [min] — the messages whose Level is min (0) or more", 0, out long min, out int exit))
                 return exit;
             Pipe.Read().Where(v => v["Level"] >= min).WriteTo();
             return 0;

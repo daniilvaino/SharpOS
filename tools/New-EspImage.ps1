@@ -71,10 +71,17 @@ function New-EspImage {
     & $mformat -i $RawPath -F "::"
     if ($LASTEXITCODE -ne 0) { throw "mformat failed with exit code $LASTEXITCODE" }
 
-    foreach ($item in Get-ChildItem -LiteralPath $SourceDir -Force) {
-        & $mcopy -i $RawPath -s $item.FullName "::/"
-        if ($LASTEXITCODE -ne 0) { throw "mcopy failed for '$($item.FullName)' with exit code $LASTEXITCODE" }
-    }
+    # FAT stamps are local time, and the image's local time is UTC (TZ=+00:00 in
+    # system.env, run_build.ps1). mcopy stamps in the builder's zone unless told:
+    # every file then read as hours in the future (or past) inside SharpOS.
+    $oldTz = $env:TZ
+    $env:TZ = 'UTC0'
+    try {
+        foreach ($item in Get-ChildItem -LiteralPath $SourceDir -Force) {
+            & $mcopy -i $RawPath -s $item.FullName "::/"
+            if ($LASTEXITCODE -ne 0) { throw "mcopy failed for '$($item.FullName)' with exit code $LASTEXITCODE" }
+        }
+    } finally { $env:TZ = $oldTz }
 
     return $true
 }

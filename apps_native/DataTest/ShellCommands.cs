@@ -31,8 +31,17 @@ namespace DataApps
             List<string> staged = Lines("env T19=три " + Self("getenv T19") + " | " + Self("count"));
             Check("19: env as a pipeline's stage (" + Escaped(Join(staged)) + ")", Join(staged) == "1\n");
 
-            List<string> listed = Lines("env T19=z");
-            Check("19: env NAME=value lists it", listed.Contains("T19=z") && Contains(listed, "PATH="));
+            bool hasT19z = false, hasPath = false;
+            foreach (View v in Pipe.From("env T19=z"))
+            {
+                string n = (string)v["Name"];
+                string val = (string)v["Value"];
+                if (n == "T19" && val == "z") hasT19z = true;
+                if (n == "PATH" && val.Length > 0) hasPath = true;
+            }
+            Check("19: env NAME=value emits EnvVar objects", hasT19z && hasPath);
+            List<string> listed = Lines("env T19=z 3>&1 >&-");
+            Check("19: env NAME=value 3>&1 >&- lists it", listed.Contains("T19=z") && Contains(listed, "PATH="));
 
             List<string> unset = Lines("export T19=1; unset T19; " + Self("getenv T19"));
             Check("19: unset (" + Escaped(Join(unset)) + ")", Join(unset) == "<unset>\n");
@@ -40,8 +49,14 @@ namespace DataApps
             Check("19: nothing set by a shell is left here", Environment.GetEnvironmentVariable("T19") == null);
 
             string pipegen = Process.FindProgram("SAMPLE_PIPEGEN");
-            List<string> which = Lines("which SAMPLE_PIPEGEN echo");
-            Check("19: which (" + Escaped(Join(which)) + ")", Join(which) == pipegen + "\necho: shell builtin\n");
+            var whichObjs = new List<(string Name, string Kind, string Path)>();
+            foreach (View v in Pipe.From("which SAMPLE_PIPEGEN echo"))
+                whichObjs.Add(((string)v["Name"], (string)v["Kind"], (string)v["Path"]));
+            Check("19: which emits CommandInfo objects",
+                  whichObjs.Count == 2 && whichObjs[0].Kind == "program" && whichObjs[0].Path == pipegen
+                  && whichObjs[1].Name == "echo" && whichObjs[1].Kind == "builtin");
+            List<string> which = Lines("which SAMPLE_PIPEGEN echo 3>&1 >&-");
+            Check("19: which 3>&1 >&- (" + Escaped(Join(which)) + ")", Join(which) == pipegen + "\necho: shell builtin\n");
             Check("19: which of nothing: 1", Sh("which NO_SUCH_PROGRAM") == 1);
 
             // Paths as cd takes them (step208): the root, "..", "./", a file.
@@ -53,15 +68,19 @@ namespace DataApps
             // step215: '/' everywhere; a '\' a program hands in is still a separator.
             Check("19: cd '\\tests' (a backslash in quotes): /tests", Join(Lines("cd '\\tests' && pwd")) == "/tests\n");
             Check("19: which names a /-path (" + pipegen + ")", pipegen.StartsWith("/") && pipegen.IndexOf('\\') < 0);
-            Check("19: PATH split at ';', and at ':' too",
-                  Join(Lines("export PATH='/nowhere;/bin:/tests'; which SAMPLE_PIPEGEN")) == pipegen + "\n");
+            string pathMatch = null;
+            foreach (View v in Pipe.From("export PATH='/nowhere;/bin:/tests'; which SAMPLE_PIPEGEN"))
+                pathMatch = (string)v["Path"];
+            Check("19: PATH split at ';', and at ':' too", pathMatch == pipegen);
+            string smallMatch = null;
+            foreach (View v in Pipe.From("which sample_pipegen")) smallMatch = (string)v["Path"];
             Check("19: cd into a file: 1; which in small letters names the stored file",
-                  Sh("cd /bin/SAMPLE_PIPEGEN.EXE") == 1 && Join(Lines("which sample_pipegen")) == pipegen + "\n" && pipegen.EndsWith("SAMPLE_PIPEGEN.EXE"));
+                  Sh("cd /bin/SAMPLE_PIPEGEN.EXE") == 1 && smallMatch == pipegen && pipegen.EndsWith("SAMPLE_PIPEGEN.EXE"));
 
             // The shell's input to every command, read in turn (step216): the
             // first takes two, the next counts the rest. Before, the second
             // got none: 0.
-            List<string> shared = Lines("SAMPLE_PIPEGEN 5 | SHELL -c '" + Self("take 2") + "; PIPECNT'");
+            List<string> shared = Lines("SAMPLE_PIPEGEN 5 | SHELL -c '" + Self("take 2") + "; SAMPLE_PIPECNT'");
             Check("19: echo ... | shell: its commands read the input in turn (" + Escaped(Join(shared)) + ")",
                   Join(shared) == "3\n");
 
@@ -77,10 +96,21 @@ namespace DataApps
             Check("19: FETCH 3>&1 >&-: the panel (" + panel.Count.ToString() + " lines)",
                   panel.Count > 10 && Join(panel).Contains(" cpu"));
 
+            // Object builtins through KQL and externalpipe redirection.
+            int exeCount = 0;
+            foreach (View v in Pipe.From("ls /bin | KQL \"where IsDirectory == false and Extension == '.EXE'\"")) exeCount++;
+            Check("19: ls /bin | KQL over DirEntry (" + exeCount.ToString() + " exes)", exeCount >= 5);
+            int helpCount = 0;
+            foreach (View v in Pipe.From("help")) helpCount++;
+            Check("19: help emits HelpEntry objects (" + helpCount.ToString() + ")", helpCount >= 10);
+            int biCount = 0;
+            foreach (View v in Pipe.From("buildinfo")) biCount++;
+            Check("19: buildinfo emits BuildInfoState object", biCount == 1);
+
             // `1>&2` with 2 not redirected (step218): the output goes where
             // the error stream does, the screen — not down the pipe.
-            List<string> toErrors = Lines("SAMPLE_PIPEGEN 3 1>&2 | PIPECNT");
-            Check("19: SAMPLE_PIPEGEN 3 1>&2 | PIPECNT: nothing down the pipe (" + Escaped(Join(toErrors)) + ")",
+            List<string> toErrors = Lines("SAMPLE_PIPEGEN 3 1>&2 | SAMPLE_PIPECNT");
+            Check("19: SAMPLE_PIPEGEN 3 1>&2 | SAMPLE_PIPECNT: nothing down the pipe (" + Escaped(Join(toErrors)) + ")",
                   Join(toErrors) == "0\n");
 
             File.WriteAllText(home + "/t19.txt", "old");

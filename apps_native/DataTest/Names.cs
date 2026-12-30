@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using SharpOS.AppSdk;
+using SharpOS.Std.Pipes;
 
 namespace DataApps
 {
@@ -53,7 +54,11 @@ namespace DataApps
             List<string> pwd = Lines("cd t25/каталог && pwd");
             Check("25: sh: a Cyrillic working directory (" + Join(pwd).Trim() + ")",
                   pwd.Count == 1 && pwd[0] == Process.ResolvePath(Root + "/каталог"));
-            Check("25: sh: ls lists it", Lines("ls t25").Contains("Итог.txt"));
+            bool foundCyrillic = false;
+            foreach (View v in Pipe.From("ls t25"))
+                if ((string)v["Name"] == "Итог.txt") foundCyrillic = true;
+            Check("25: sh: ls lists it as DirEntry and stdtext",
+                  foundCyrillic && Lines("ls t25 3>&1 >&-").Contains("Итог.txt"));
 
             Directory.Delete(Root, true);
             Check("25: all of it deleted", !Directory.Exists(Root));

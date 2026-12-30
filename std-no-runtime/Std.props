@@ -378,6 +378,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\Activator.cs" Link="std\Runtime\Activator.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\Array.cs" Link="std\Runtime\Array.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\Array.Collections.cs" Link="std\Runtime\Array.Collections.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Runtime\Array.Structural.cs" Link="std\Runtime\Array.Structural.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\CompilerHelpers.MathHelpers.cs" Link="std\Runtime\CompilerHelpers.MathHelpers.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\Convert.cs" Link="std\Runtime\Convert.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\Type.Statics.cs" Link="std\Runtime\Type.Statics.cs" />
@@ -397,6 +398,7 @@
     <!-- InlineArray (C# 12; ILC 8 lays it out) -->
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\CompilerServices\InlineArrayAttribute.cs" Link="std\Runtime\CompilerServices\InlineArrayAttribute.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\CompilerServices\CollectionBuilderAttribute.cs" Link="std\Runtime\CompilerServices\CollectionBuilderAttribute.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Runtime\CompilerServices\OverloadResolutionPriorityAttribute.cs" Link="std\Runtime\CompilerServices\OverloadResolutionPriorityAttribute.cs" />
     <!-- CallingConvention (BCL 8; was in both MinimalRuntime files) -->
     <!-- CharSet (BCL 8; was in both MinimalRuntime files) -->
     <Compile Include="$(MSBuildThisFileDirectory)Runtime\InteropServices\CharSet.cs" Link="std\Runtime\InteropServices\CharSet.cs" />

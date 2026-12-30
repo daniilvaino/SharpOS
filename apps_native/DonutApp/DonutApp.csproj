@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Where the image puts it (tools/Apps.ps1): \games, a tile in the launcher. -->
+    <SharpOsCategory>games</SharpOsCategory>
+  </PropertyGroup>
+
+  <Import Project="..\sdk\FreestandingPe.props" />
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>

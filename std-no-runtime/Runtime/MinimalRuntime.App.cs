@@ -551,7 +551,12 @@ namespace System
     [StructLayout(LayoutKind.Sequential)]
     public abstract partial class Array
     {
-        public readonly int Length;
+        // The field as NativeAOT names it (Array.NativeAot.cs), Length the
+        // property over it as in the BCL: the compiler requires the property
+        // for list patterns on arrays (step259).
+        private readonly int _numComponents;
+
+        public int Length => _numComponents;
     }
 
     // Delegate / MulticastDelegate come from std-no-runtime/Runtime/

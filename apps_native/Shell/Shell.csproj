@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="BuiltinMessages.cs" />
+    <Compile Include="ObjectBuiltins.cs" />
     <Compile Include="Executor.cs" />
     <Compile Include="Language.cs" />
     <Compile Include="LineReader.cs" />

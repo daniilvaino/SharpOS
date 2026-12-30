@@ -792,8 +792,13 @@ namespace OS.Kernel.Process
             if (OS.Kernel.Diagnostics.Probes.KernelGcAcrossApp)
                 OS.Kernel.Diagnostics.KernelGcAcrossAppProbe.OnService();
 
-            WriteUtf8(textAddress, AppOutputChannel());
-            NoteAlternateScreenOwner();
+            OS.Kernel.Threading.Preemption.Suppress();
+            try
+            {
+                WriteUtf8(textAddress, AppOutputChannel());
+                NoteAlternateScreenOwner();
+            }
+            finally { OS.Kernel.Threading.Preemption.Allow(); }
         }
 
         // The application's error stream. Never the Ui channel, even from inside
@@ -1004,9 +1009,14 @@ namespace OS.Kernel.Process
             if (OS.Hal.Console.Quiet)
                 return;
 
-            OS.Hal.Platform.WriteChar((char)codePoint, AppOutputChannel());
-            OS.Hal.TerminalConsole.Feed();
-            NoteAlternateScreenOwner();
+            OS.Kernel.Threading.Preemption.Suppress();
+            try
+            {
+                OS.Hal.Platform.WriteChar((char)codePoint, AppOutputChannel());
+                OS.Hal.TerminalConsole.Feed();
+                NoteAlternateScreenOwner();
+            }
+            finally { OS.Kernel.Threading.Preemption.Allow(); }
         }
 
         private static void WriteBuildId()

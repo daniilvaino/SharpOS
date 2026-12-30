@@ -5,7 +5,7 @@
 
 - Откуда: https://github.com/meziantou/Meziantou.Framework
 - Лицензия: MIT (`LICENSE`)
-- Снимок: коммит `aebd59eee3f7ca8ca956aafdcb5e82567c43b80e`, 2026-11-03
+- Снимок: коммит `b16f359315d61eb7155ef7ee22eee7c96f34a3d6`, 2026-12-30 (пакет 3.0.15)
 - Взято: `src/Meziantou.Framework.Language` и
   `src/Meziantou.Framework.Language.Shell` целиком
 - Подключение: `Meziantou.Shell.props`, исходниками, как и всё у приложений
@@ -29,3 +29,14 @@ ShellSyntaxTree, стоявший здесь до step236, — анализат�
   таблицы на десятки записей, собираются один раз. Порт Frozen ради них не окупается.
 - `Enum.GetValues<SyntaxKind>()` → цикл от `None` до последнего вида: метаданных
   перечислений у нас нет, вызов вернул бы пустоту и молча оставил таблицу пустой.
+- `FrozenDictionary.AlternateLookup<ReadOnlySpan<char>>` (step259) → сравнение спана
+  с семью ключами таблицы пробелов, тоже без выделения: `AlternateLookup` — API
+  .NET 9, std портирована с 8.
+
+## Обновления
+
+- step259: `aebd59e` → `b16f359` (2026-12-30, пакет 3.0.15) — дифф апстрима по
+  двум каталогам наложен патчем, правки на месте не задеты. Разбор за линейное
+  время (продолжения строк, индексы, перенаправления), исправления разбора cmd и
+  PowerShell, синтаксические списки на `ImmutableArray<T>` — для него в std
+  портирован `ImmutableArray<T>` (`std-no-runtime/Collections/Immutable/`).

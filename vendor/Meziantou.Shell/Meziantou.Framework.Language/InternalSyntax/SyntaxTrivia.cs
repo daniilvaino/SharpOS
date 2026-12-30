@@ -7,7 +7,7 @@ internal sealed class SyntaxTrivia : GreenNode
         : base(rawKind, text.Length)
     {
         Text = text;
-        SetFlags(NodeFlags.IsNotMissing);
+        SetFlags(NodeFlags.IsNotMissing | NodeFlags.IsTrivia);
     }
 
     private SyntaxTrivia(int rawKind, string text, SyntaxDiagnosticInfo[]? diagnostics, SyntaxAnnotation[]? annotations)
@@ -15,23 +15,19 @@ internal sealed class SyntaxTrivia : GreenNode
     {
         Text = text;
         FullWidth = text.Length;
-        SetFlags(NodeFlags.IsNotMissing);
+        SetFlags(NodeFlags.IsNotMissing | NodeFlags.IsTrivia);
     }
 
     public string Text { get; }
 
-    public override bool IsTrivia => true;
-    public override int Width => FullWidth;
-    public override int GetLeadingTriviaWidth() => 0;
-    public override int GetTrailingTriviaWidth() => 0;
     internal override string? TerminalText => Text;
     internal override object? GetValue() => Text;
 
     internal override GreenNode? GetSlot(int index) => throw new InvalidOperationException("Trivia has no children.");
     internal override GreenNode? WithSlots(ReadOnlySpan<GreenNode?> slots) => this;
 
-    internal override GreenNode SetDiagnostics(SyntaxDiagnosticInfo[]? diagnostics) => new SyntaxTrivia(RawKind, Text, diagnostics, GetAnnotations());
-    internal override GreenNode SetAnnotations(SyntaxAnnotation[]? annotations) => new SyntaxTrivia(RawKind, Text, GetDiagnostics(), annotations);
+    internal override GreenNode SetDiagnostics(SyntaxDiagnosticInfo[]? diagnostics) => Copy(diagnostics, GetAnnotations());
+    internal override GreenNode SetAnnotations(SyntaxAnnotation[]? annotations) => Copy(GetDiagnostics(), annotations);
 
     protected internal override void WriteTo(TextWriter writer, bool leading, bool trailing) => writer.Write(Text);
 
@@ -40,8 +36,15 @@ internal sealed class SyntaxTrivia : GreenNode
     /// <summary>Marks this trivia as covering text the parser could not otherwise use.</summary>
     internal SyntaxTrivia AsSkippedText()
     {
-        SetFlags(NodeFlags.ContainsSkippedText);
+        SetFlags(NodeFlags.ContainsSkippedText | NodeFlags.IsSkippedText);
 
         return this;
+    }
+
+    private SyntaxTrivia Copy(SyntaxDiagnosticInfo[]? diagnostics, SyntaxAnnotation[]? annotations)
+    {
+        var copy = new SyntaxTrivia(RawKind, Text, diagnostics, annotations);
+
+        return IsSkippedText ? copy.AsSkippedText() : copy;
     }
 }

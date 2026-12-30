@@ -94,6 +94,9 @@ namespace DataApps
                 if ((uint)v["Id"] == Process.CurrentId && ((string)v["Name"]).ToUpperInvariant().StartsWith("DATATEST")) listed = true;
             Check("31: ps sends the processes, this one among them", listed);
             Check("31: ps goes on through grep -k", Levels2("ps | grep -k Name -i '^datatest'") >= 1);
+            List<string> psTable = Lines("ps 3>&1 >&-");
+            Check("31: ps 3>&1 >&- sends the table (" + psTable.Count.ToString() + " lines)",
+                  psTable.Count >= 2 && psTable[0].Contains("PID"));
 
             Process sleeper = Process.Start("UTILS.EXE", new[] { "sleep", "60" });
             Check("31: kill", Sh("kill " + sleeper.Id.ToString()) == 0);

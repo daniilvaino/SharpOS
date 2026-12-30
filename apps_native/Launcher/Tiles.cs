@@ -89,6 +89,9 @@ namespace Launcher
             new[] { "DOOM.EXE", "DOOM", "ManagedDoom" },
             new[] { "FAMI.EXE", "Fami", "NES emulator" },
             new[] { "TRICNES.EXE", "TriCNES", "NES emulator, exact" },
+            new[] { "DONUT.EXE", "Donut", "spinning torus, donut.c" },
+            new[] { "LIFE.EXE", "Life", "Conway's Game of Life" },
+            new[] { "FLUID.EXE", "Fluid", "SPH fluid, endoh1.c" },
         };
 
         // A cartridge's tile runs the playable emulator on it; TriCNES, the

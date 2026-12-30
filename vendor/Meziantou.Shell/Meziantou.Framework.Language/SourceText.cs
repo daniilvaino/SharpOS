@@ -1,23 +1,22 @@
-using System.Collections.ObjectModel;
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 
 namespace Meziantou.Framework.Language;
 
 /// <summary>Represents immutable source text with line information and text-change application helpers.</summary>
 public sealed class SourceText
 {
-    private readonly TextLine[] _lines;
-    private readonly ReadOnlyCollection<TextLine> _linesView;
+    // The lines are built the first time they are asked for: parsing a text does not need them, and they copy the text
+    private TextLine[]? _lines;
 
     private SourceText(string text)
     {
         Text = text;
-        _lines = BuildLines(text);
-        _linesView = new ReadOnlyCollection<TextLine>(_lines);
     }
 
     public string Text { get; }
     public int Length => Text.Length;
-    public IReadOnlyList<TextLine> Lines => _linesView;
+    public ImmutableArray<TextLine> Lines => ImmutableCollectionsMarshal.AsImmutableArray(GetLines());
 
     /// <exception cref="ArgumentNullException"><paramref name="text"/> is <see langword="null"/>.</exception>
     public static SourceText From(string text)
@@ -27,24 +26,59 @@ public sealed class SourceText
         return new SourceText(text);
     }
 
-    /// <summary>
-    /// Applies <paramref name="changes"/> from the end of the text backwards, so the spans of the changes that come
-    /// earlier in the text stay valid. A change reaching past the end of the text is ignored.
-    /// </summary>
+    /// <summary>Returns this text with <paramref name="changes"/> applied to it.</summary>
+    /// <remarks>
+    /// <para>
+    /// The span of every change is a span of this text, whatever the other changes do, so the changes can come in any order.
+    /// A change reaching past the end of this text is ignored.
+    /// </para>
+    /// <para>
+    /// The texts inserted at the same position are written in the order they are given, and before the text of a change that
+    /// replaces what follows that position.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="changes"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Two of the changes overlap.</exception>
     public SourceText WithChanges(IEnumerable<TextChange> changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
 
-        var updatedText = Text;
-        foreach (var change in changes.OrderByDescending(change => change.Span.Start))
-        {
-            if (change.Span.End > updatedText.Length)
-                continue;
+        // The sort is stable, and puts an insertion before the change that replaces the text at the same position
+        var ordered = changes.Where(change => change.Span.End <= Text.Length).OrderBy(change => change.Span).ToArray();
+        if (ordered.Length == 0)
+            return this;
 
-            updatedText = string.Concat(updatedText.AsSpan(0, change.Span.Start), change.NewText, updatedText.AsSpan(change.Span.End));
+        var length = Text.Length;
+        var position = 0;
+        foreach (var change in ordered)
+        {
+            if (change.Span.Start < position)
+                throw new ArgumentException($"The change at {change.Span} overlaps another change.", nameof(changes));
+
+            length = checked(length - change.Span.Length + (change.NewText?.Length ?? 0));
+            position = change.Span.End;
         }
 
-        return new SourceText(updatedText);
+        // Written in place: the text is copied once, whatever its size
+        return new SourceText(string.Create(length, (Text, Changes: ordered), static (destination, state) =>
+        {
+            var remaining = destination;
+            var position = 0;
+            foreach (var change in state.Changes)
+            {
+                Append(ref remaining, state.Text.AsSpan(position, change.Span.Start - position));
+                Append(ref remaining, change.NewText);
+                position = change.Span.End;
+            }
+
+            Append(ref remaining, state.Text.AsSpan(position));
+        }));
+
+        static void Append(ref Span<char> destination, ReadOnlySpan<char> text)
+        {
+            text.CopyTo(destination);
+            destination = destination[text.Length..];
+        }
     }
 
     /// <summary>Gets the line containing the specified character position.</summary>
@@ -62,11 +96,12 @@ public sealed class SourceText
         // instead. Testing against End would put the second half of a CRLF on the following line. The answer is
         // therefore the last line that starts at or before the position.
         var low = 0;
-        var high = _lines.Length - 1;
+        var lines = GetLines();
+        var high = lines.Length - 1;
         while (low < high)
         {
             var middle = low + ((high - low + 1) / 2);
-            if (_lines[middle].Start <= position)
+            if (lines[middle].Start <= position)
             {
                 low = middle;
             }
@@ -76,7 +111,7 @@ public sealed class SourceText
             }
         }
 
-        return _lines[low];
+        return lines[low];
     }
 
     /// <summary>Returns the characters covered by <paramref name="span"/>.</summary>
@@ -101,7 +136,7 @@ public sealed class SourceText
     /// </remarks>
     /// <returns>An empty list when the texts are equal, otherwise the single range covering everything that differs.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="oldText"/> is <see langword="null"/>.</exception>
-    public IReadOnlyList<TextChangeRange> GetChangeRanges(SourceText oldText)
+    public ImmutableArray<TextChangeRange> GetChangeRanges(SourceText oldText)
     {
         ArgumentNullException.ThrowIfNull(oldText);
 
@@ -124,6 +159,15 @@ public sealed class SourceText
 
         var maxSuffix = Math.Min(oldSpan.Length, newSpan.Length) - prefix;
         var suffix = 0;
+
+        // Whole blocks first: comparing them is vectorized
+        const int BlockLength = 256;
+        while (maxSuffix - suffix >= BlockLength
+            && oldSpan.Slice(oldSpan.Length - suffix - BlockLength, BlockLength).SequenceEqual(newSpan.Slice(newSpan.Length - suffix - BlockLength, BlockLength)))
+        {
+            suffix += BlockLength;
+        }
+
         while (suffix < maxSuffix && oldSpan[^(suffix + 1)] == newSpan[^(suffix + 1)])
         {
             suffix++;
@@ -141,6 +185,9 @@ public sealed class SourceText
 
     public override string ToString() => Text;
 
+    // Two threads may both build the lines: they build the same ones, and either result can be kept
+    private TextLine[] GetLines() => _lines ??= BuildLines(Text);
+
     private static TextLine[] BuildLines(string text)
     {
         if (text.Length == 0)
@@ -149,20 +196,12 @@ public sealed class SourceText
         var lines = new List<TextLine>();
         var lineNumber = 0;
         var lineStart = 0;
-        var index = 0;
-        while (index < text.Length)
+        while (text.AsSpan(lineStart).IndexOfAny('\r', '\n') is var length and >= 0)
         {
-            var lineBreakLength = GetLineBreakLength(text, index);
-            if (lineBreakLength == 0)
-            {
-                index++;
-                continue;
-            }
-
-            lines.Add(new TextLine(lineNumber, lineStart, index, text[lineStart..index]));
+            var lineEnd = lineStart + length;
+            lines.Add(new TextLine(lineNumber, lineStart, lineEnd, text[lineStart..lineEnd]));
             lineNumber++;
-            index += lineBreakLength;
-            lineStart = index;
+            lineStart = lineEnd + GetLineBreakLength(text, lineEnd);
         }
 
         lines.Add(new TextLine(lineNumber, lineStart, text.Length, text[lineStart..]));

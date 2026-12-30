@@ -104,6 +104,19 @@ namespace System.Collections
         int GetHashCode(object obj);
     }
 
+    // IStructuralEquatable.cs, IStructuralComparable.cs of System.Private.CoreLib
+    // (MIT), as they are (step259: ImmutableArray<T> implements both).
+    public interface IStructuralEquatable
+    {
+        bool Equals(object? other, IEqualityComparer comparer);
+        int GetHashCode(IEqualityComparer comparer);
+    }
+
+    public interface IStructuralComparable
+    {
+        int CompareTo(object? other, IComparer comparer);
+    }
+
     // Non-generic dictionary surface (step198: OrderedDictionary<,> implements
     // it). IDictionary.cs, IDictionaryEnumerator.cs, DictionaryEntry.cs of
     // System.Private.CoreLib (MIT); DictionaryEntry without [Serializable] and

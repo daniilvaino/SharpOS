@@ -13,8 +13,9 @@ namespace PipeApps
     //   PROCTEST.EXE --child ROLE ...            one side of a test (Children.cs)
     //
     // Under --gc-stress the children this program starts of itself run with
-    // the same N, and so do SAMPLE_PIPEGEN, PIPEFILT and PIPECNT (test 13). --quick
-    // leaves out the long runs (100 000 messages, 200 launches).
+    // the same N, and so do SAMPLE_PIPEGEN, SAMPLE_PIPEFILT and SAMPLE_PIPECNT
+    // (test 13). --quick leaves out the long runs (100 000 messages, 200
+    // launches).
     internal static unsafe partial class AppEntry
     {
         [RuntimeExport("SharpAppEntry")]
@@ -105,7 +106,7 @@ namespace PipeApps
 
         private static Process Start(string path, string[] args = null, PipeReadEnd input = null, PipeWriteEnd output = null)
         {
-            if (path == "PROCTEST.EXE" || path.StartsWith("PIPE"))
+            if (path == "PROCTEST.EXE" || path.StartsWith("SAMPLE_PIPE"))
                 args = StressArgs.Pass(args ?? new string[0]);
             return Process.Start(path, args, input, output);
         }
@@ -163,10 +164,10 @@ namespace PipeApps
         {
             var p1 = Pipe.Create(); var p2 = Pipe.Create();
             Process a = Start("SAMPLE_PIPEGEN.EXE", A("1000"), output: p1.WriteEnd);
-            Process b = Start("PIPEFILT.EXE", A("3"), input: p1.ReadEnd, output: p2.WriteEnd);
-            Process c = Start("PIPECNT.EXE", null, input: p2.ReadEnd);
+            Process b = Start("SAMPLE_PIPEFILT.EXE", A("3"), input: p1.ReadEnd, output: p2.WriteEnd);
+            Process c = Start("SAMPLE_PIPECNT.EXE", null, input: p2.ReadEnd);
             a.WaitForExit(); b.WaitForExit(); c.WaitForExit();
-            Check("2: SAMPLE_PIPEGEN 1000 | PIPEFILT 3 | PIPECNT by Process.Start: codes 0 (PIPECNT prints 400)",
+            Check("2: SAMPLE_PIPEGEN 1000 | SAMPLE_PIPEFILT 3 | SAMPLE_PIPECNT by Process.Start: codes 0 (SAMPLE_PIPECNT prints 400)",
                   a.ExitCode == 0 && b.ExitCode == 0 && c.ExitCode == 0);
             Check("2: the handed ends are gone from the launcher",
                   !p1.WriteEnd.IsAvailable && !p1.ReadEnd.IsAvailable && !p2.WriteEnd.IsAvailable && !p2.ReadEnd.IsAvailable);
@@ -176,10 +177,10 @@ namespace PipeApps
             // The count read here instead of printed: the last stage's output is this program's.
             var q1 = Pipe.Create(); var q2 = Pipe.Create();
             Process g = Start("SAMPLE_PIPEGEN.EXE", A("1000"), output: q1.WriteEnd);
-            Process f = Start("PIPEFILT.EXE", A("3"), input: q1.ReadEnd, output: q2.WriteEnd);
+            Process f = Start("SAMPLE_PIPEFILT.EXE", A("3"), input: q1.ReadEnd, output: q2.WriteEnd);
             int n = 0, levels = 0;
             foreach (View v in q2.ReadEnd.Read()) { n++; if ((int)v["Level"] >= 3) levels++; }
-            Check("2: SAMPLE_PIPEGEN 1000 | PIPEFILT 3 read here: 400, all of level 3 and up", n == 400 && levels == 400);
+            Check("2: SAMPLE_PIPEGEN 1000 | SAMPLE_PIPEFILT 3 read here: 400, all of level 3 and up", n == 400 && levels == 400);
             Check("2: and their codes 0", Finish(g) == 0 && Finish(f) == 0);
         }
 
@@ -922,7 +923,7 @@ namespace PipeApps
             {
                 var p1 = Pipe.Create(); var p2 = Pipe.Create();
                 Process a = Start("SAMPLE_PIPEGEN.EXE", A("20"), output: p1.WriteEnd);
-                Process b = Start("PIPEFILT.EXE", A("3"), input: p1.ReadEnd, output: p2.WriteEnd);
+                Process b = Start("SAMPLE_PIPEFILT.EXE", A("3"), input: p1.ReadEnd, output: p2.WriteEnd);
                 int n = 0;
                 foreach (View v in p2.ReadEnd.Read()) n++;
                 if (Finish(a) != 0 || Finish(b) != 0 || n != 8) bad++;
@@ -1131,7 +1132,7 @@ namespace PipeApps
             var p1 = Pipe.Create();
             clock = System.Diagnostics.Stopwatch.StartNew();
             Process g = Start("SAMPLE_PIPEGEN.EXE", A("100000"), output: p1.WriteEnd);
-            Process c = Start("PIPECNT.EXE", null, input: p1.ReadEnd);
+            Process c = Start("SAMPLE_PIPECNT.EXE", null, input: p1.ReadEnd);
             Finish(g);
             Finish(c);
             Console.WriteLine("[perf] pipe.pipegen100000_pipecnt_ms=" + clock.ElapsedMilliseconds.ToString());

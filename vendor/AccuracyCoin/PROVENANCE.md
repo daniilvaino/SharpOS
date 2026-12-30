@@ -1,10 +1,14 @@
 # AccuracyCoin — NES accuracy test cartridge
 
 **Upstream:** https://github.com/100thCoin/AccuracyCoin
-**Snapshot:** 2026-11-04, commit `b037b4180fdf1c4d35898bc511afc1046a9e6737`
-**License:** MIT (see [LICENSE](LICENSE)) — © 2025 Chris Siebert
+**Snapshot:** 2026-12-24, commit `725a87f04f9162a46c665d032056f3b1858281cb`
+(step259; before it `b037b41`, 2026-11-04, MIT)
+**License:** MITNC-1.0 (see [LICENSE](LICENSE), as upstream ships it since
+2026-12-24) — MIT with Anthropic and its products excluded; © Chris Siebert. The ROM
+is committed in the upstream tree next to that LICENSE, built from the author's own
+`AccuracyCoin.asm`.
 **Taken:** `AccuracyCoin.nes` only (40976 bytes, sha256
-`291e8572219a205aa96cc6c4376b1db26bdb1abc3ec63db38c0eefb067b729f8`), iNES, mapper 0
+`f85ef400ac80ef827934bdb700040edf3185fa2f2f0f3333e719293dcfc57c0f`), iNES, mapper 0
 (NROM), 32 KiB PRG.
 **Not taken:** the assembly source, the tile sheets, `nesasm.exe` — the ROM is built
 upstream; nothing here rebuilds it.

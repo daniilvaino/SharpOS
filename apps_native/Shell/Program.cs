@@ -130,7 +130,7 @@ namespace Shell
 
         private static int Interactive()
         {
-            // `shell | pipecnt` (step212): what the commands print goes to the
+            // `shell | sample_pipecnt` (step212): what the commands print goes to the
             // pipe; the prompt and the line being typed stay on the terminal.
             var executor = new Executor(null, SharpOS.Std.Pipes.Pipe.OutputEnd(), null);
             RunStartup(executor);

@@ -165,8 +165,8 @@ namespace DataApps
         private static void TargetPipeline()
         {
             Check("1: SAMPLE_PIPEGEN 5 | CONVERT --to json > t1in.json", Sh("SAMPLE_PIPEGEN 5 | CONVERT --to json > t1in.json") == 0);
-            Check("1: READ | CONVERT --from json | VIEWFILT 3 | CONVERT --to json > t1out.json",
-                  Sh("READ t1in.json | CONVERT --from json | VIEWFILT 3 | CONVERT --to json > t1out.json") == 0);
+            Check("1: READ | CONVERT --from json | SAMPLE_VIEWFILT 3 | CONVERT --to json > t1out.json",
+                  Sh("READ t1in.json | CONVERT --from json | SAMPLE_VIEWFILT 3 | CONVERT --to json > t1out.json") == 0);
             string expected = Join(new[]
             {
                 "[",
@@ -283,7 +283,7 @@ namespace DataApps
                 PipelineException failed = null;
                 try
                 {
-                    foreach (View v in Pipe.From("READ " + path + " | CONVERT --from json | VIEWFILT 0")) { }
+                    foreach (View v in Pipe.From("READ " + path + " | CONVERT --from json | SAMPLE_VIEWFILT 0")) { }
                 }
                 catch (PipelineException e) { failed = e; }
                 Check("4: " + what[i] + ": CONVERT fails with 1, the stage after it quietly",
@@ -364,9 +364,9 @@ namespace DataApps
         {
             Sh("SAMPLE_PIPEGEN 5 | CONVERT --to json > t6.json");
             PipelineException failed = null;
-            try { foreach (View v in Pipe.From("READ t6.json | CONVERT --from json | PIPEFILT 0")) { } }
+            try { foreach (View v in Pipe.From("READ t6.json | CONVERT --from json | SAMPLE_PIPEFILT 0")) { } }
             catch (PipelineException e) { failed = e; }
-            Check("6: a stage reading a class refuses the Expando (PIPEFILT fails)", failed != null && failed.Stage == "PIPEFILT");
+            Check("6: a stage reading a class refuses the Expando (SAMPLE_PIPEFILT fails)", failed != null && failed.Stage == "SAMPLE_PIPEFILT");
             int n = 0;
             bool texts = true;
             foreach (LogEntry e in Pipe.From("READ t6.json | CONVERT --from json").Into<LogEntry>())
@@ -492,11 +492,11 @@ namespace DataApps
 
         private static void QuietBreaks()
         {
-            int[] failed = Stages("DATATEST.EXE", new[] { "--child", "fail" }, "VIEWFILT.EXE", new[] { "0" });
+            int[] failed = Stages("DATATEST.EXE", new[] { "--child", "fail" }, "SAMPLE_VIEWFILT.EXE", new[] { "0" });
             Check("10: the first stage fails (134), the next ends quietly with 141", failed[0] == 134 && failed[1] == 141);
             int[] early = Stages("SAMPLE_PIPEGEN.EXE", new[] { "1000000" }, "DATATEST.EXE", new[] { "--child", "take", "5" });
             Check("10: the last stage leaves after 5 of a million (0), the first ends quietly with 141", early[0] == 141 && early[1] == 0);
-            Check("10: the shell's code is the failed stage's", Sh(Self("fail") + " | VIEWFILT 0") == 134);
+            Check("10: the shell's code is the failed stage's", Sh(Self("fail") + " | SAMPLE_VIEWFILT 0") == 134);
             Check("10: and 0 when only 141s are left", Sh("SAMPLE_PIPEGEN 1000000 | " + Self("take 5")) == 0);
         }
 
@@ -648,12 +648,12 @@ namespace DataApps
                   written.Count == 1 && written[0] is List<object> l && l.Count == 3);
 
             PipelineException missing = null;
-            try { foreach (View v in Pipe.From("NOSUCHPROG | VIEWFILT 0")) { } }
+            try { foreach (View v in Pipe.From("NOSUCHPROG | SAMPLE_VIEWFILT 0")) { } }
             catch (PipelineException e) { missing = e; }
             Check("11: a program that is not there: an exception naming it", missing != null && missing.Stage == "NOSUCHPROG" && missing.ExitCode == 127);
 
             PipelineException fails = null;
-            try { foreach (View v in Pipe.From(Self("fail") + " | VIEWFILT 0")) { } }
+            try { foreach (View v in Pipe.From(Self("fail") + " | SAMPLE_VIEWFILT 0")) { } }
             catch (PipelineException e) { fails = e; }
             Check("11: a stage that fails: an exception with its name and code", fails != null && fails.Stage == "DATATEST" && fails.ExitCode == 134);
         }

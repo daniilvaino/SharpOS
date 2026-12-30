@@ -19,9 +19,9 @@ namespace PipeApps
     // Both are written here byte by byte.
     //
     //     SAMPLE_PIPESYNTH 5                         the objects on the screen
-    //     SAMPLE_PIPESYNTH 20 | VIEWFILT 3           a stage that never heard of the type filters it
+    //     SAMPLE_PIPESYNTH 20 | SAMPLE_VIEWFILT 3           a stage that never heard of the type filters it
     //     SAMPLE_PIPESYNTH 3 | CONVERT --to json     and it becomes JSON like any other
-    //     SAMPLE_PIPESYNTH 3 | PIPEFILT 0            a stage with a class refuses it by type
+    //     SAMPLE_PIPESYNTH 3 | SAMPLE_PIPEFILT 0            a stage with a class refuses it by type
     internal static unsafe class AppEntry
     {
         [RuntimeExport("SharpAppEntry")]

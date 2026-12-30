@@ -192,7 +192,7 @@ DOOM1.WAD, свои картриджи `.nes` и PowerShell для самой Sh
 | Base64 и hex через `Convert` | 🟡 | 🟡 | ✅ | `Convert.From/ToBase64String`, `From/ToHexString` над `System.Buffers.Text.Base64` и `HexConverter` (step212); прогоном не проверены, перенос строк Base64 не портирован |
 | Разбор `.env` | ✅ | ✅ | 🚫 | формат `env_file` Docker Compose, проверен тестами compose-go; ядро читает им `/config/system.env` |
 | `ConcurrentQueue`, `BlockingCollection`, `SemaphoreSlim`, `Monitor.Wait`/`Pulse`, `WaitHandle` | 🟡 | 🟡 | ✅ | релиз 0.1: BCL 8; `Pulse` будит всех ждущих, `WaitAny`/`WaitAll` по нескольким ручкам опрашивают раз в миллисекунду. В ядре не проверены прогоном |
-| Коллекции `ConcurrentBag` и `Immutable.*`, `SortedSet`, `KeyedCollection`, `Array.BinarySearch` | 🔴 | 🔴 | ✅ | пока не портированы, из `Immutable.*` есть только `ImmutableStack<T>` (step232); `Tuple` до трёх элементов есть; `ConcurrentStack`, `BitArray`, `ReadOnlySequence<T>` — BCL 8 (релиз 0.1) |
+| Коллекции `ConcurrentBag` и `Immutable.*`, `SortedSet`, `KeyedCollection`, `Array.BinarySearch` | 🔴 | 🔴 | ✅ | пока не портированы, из `Immutable.*` есть `ImmutableStack<T>` (step232) и `ImmutableArray<T>` с `Builder` (step259); `Tuple` до трёх элементов есть; `ConcurrentStack`, `BitArray`, `ReadOnlySequence<T>` — BCL 8 (релиз 0.1) |
 | `Regex` (`System.Text.RegularExpressions`) | ⏳ | 🟡 | ✅ | релиз 0.1: библиотека .NET 10 целиком, строкой в csproj — интерпретатор, NonBacktracking, `[GeneratedRegex]` (свой генератор); `Compiled` идёт интерпретатором (нет Reflection.Emit). `SearchValues<string>` без векторных путей |
 | `System.Text.Encoding`: `Encoder`/`Decoder`, fallback-и, `EncodingProvider`, `GetEncoding` | 🟡 | 🟡 | ✅ | релиз 0.1: BCL 8 целиком на обоих ярусах; публичные `Ascii.Equals`/`ToUpper`/`Trim` нет (нужна обобщённая математика) |
 | Кодовые страницы (`CodePagesEncodingProvider`) | — | 🟡 | ✅ | релиз 0.1: BCL 8 целиком строкой в csproj, все страницы .NET; кэш под одним замком (нет `ReaderWriterLockSlim`) |
@@ -245,12 +245,12 @@ DOOM1.WAD, свои картриджи `.nes` и PowerShell для самой Sh
 | Несколько приложений сразу (процессы) | 🟡 | 🟡 | 🚫 | `Process.Start`/`WaitForExit`/`Kill`, до 16, каждое в своём диапазоне адресов; куча растёт по мере надобности, переполнение стека — выход 134; один процессор, старт + выход ≈10 мс на ноутбуке |
 | Родные трубы: объекты между ядром и приложениями | 🟡 | 🟡 | 🚫 | `PipeWriter<T>`/`PipeReader<T>`/`Region<T>`, типы `[Message]`; копия, `Move`, чтение на месте, чтение по описанию; между приложениями по имени и концами при старте (стандартные вход и выход); без выделений на сообщение, между процессами вровень с `BinaryWriter` по каналу ОС на одном ядре; байты и текст (`Pipe.ReadBytes`/`WriteBytes`/`ReadText`/`WriteText`); конвейер из кода — `Pipe.From`/`Pipe.To`; принятый Expando правится на месте (`ExpandoEdits`: в запасе блока без выделений, иначе рост или сжатие); проверено только под QEMU |
 | Внешние данные: `READ`, `WRITE`, `CONVERT` | 🚫 | 🟡 | 🚫 | файл в трубу и обратно; `> файл` хранит поток объектов как есть (externalpipe), `READ` отдаёт те же сообщения без класса; JSON, JSON Lines, CBOR, CBOR Sequence и строки в объекты (`Expando`) и обратно, `Into<T>` из `Expando`; потоково, память — один элемент; проверено только под QEMU |
-| Команды `head`, `tail`, `grep`, `wc`, `sort`, `uniq`, `tee`, `find`, `xxd`, `ps`, `kill`, `sleep`, `date` | 🚫 | 🟡 | 🚫 | step235: фильтры пропускают сообщения любого типа как есть, файлы и байты — как строки; `sort -k Поле`, `grep -k Поле`; `ps` и `find -l` отдают объекты. Жёлтое: опции — частый поднабор, `kill` без сигналов, `uniq` без `-k` сравнивает строку экрана; проверено только под QEMU |
+| Команды `head`, `tail`, `grep`, `wc`, `sort`, `uniq`, `tee`, `find`, `xxd`, `ps`, `kill`, `sleep`, `date` | 🚫 | 🟡 | 🚫 | step235: фильтры пропускают сообщения любого типа как есть, файлы и байты — как строки; `sort -k Поле`, `grep -k Поле`; `ps` и `find -l` отдают объекты (`ps` с step259 — объекты на выходе и таблицу в stdtext, `ps 3>&1 >&-` — таблица текстом). Жёлтое: опции — частый поднабор, `kill` без сигналов, `uniq` без `-k` сравнивает строку экрана; проверено только под QEMU |
 | Запросы KQL в конвейере | 🚫 | 🟡 | 🚫 | `SAMPLE_PIPEGEN 100 \| KQL 'where Level >= 3 \| summarize n = count() by Level'`: сообщения входа — таблица, читается по мере прихода; `take` прекращает чтение, `where`/`take`/`sort` пересылают исходные блоки, `extend` пишет в само сообщение (над Expando — любые скаляры, над типом с полями — числа, bool, даты, интервалы и строки в существующие поля), `project`/`project-away`/`project-rename` над Expando — правки самого блока; над типом с полями `project`/`-keep`/`-away`/`-rename`/`-reorder` после `where`/`take`/`sort` записи не теряют тип: одна колонка-запись — сообщение и есть эта запись (`FETCH \| KQL 'project Build'` — `BuildFacts`), иначе Expando с записями своих типов внутри; схема — из объявления писателя, запрос связан до данных; Expando — открытая таблица, каждое имя — свой столбец `dynamic`; Expando и вложенные объекты — `dynamic` (поля, сравнения, арифметика, `tostring`/`tolong`); ошибки запроса с позицией; `… \| KQL` без запроса спрашивает его, когда тип входа известен, Tab дополняет по его столбцам; без `url_decode`/`url_encode_component`; проверено только под QEMU |
 | Terminal.Gui | 🚫 | ✅ | ⏳ | на нашей std, свой драйвер поверх терминала ядра; мыши нет |
 | Текстовый редактор | 🚫 | 🟡 | 🚫 | `EDIT [путь]` — на `TextView` Terminal.Gui (пример Editor из UICatalog): правка, отмена, буфер обмена, поиск и замена, перенос строк, диалоги открытия и сохранения (`FileDialog` без слежения за папкой). Подсветка синтаксиса по расширению файла или из меню Language (step232–233, движок AvaloniaEdit из tui-cs/Editor: C#, JSON, XML, JavaScript, PowerShell, Python, Markdown и др.) — в 16 цветах консоли; свои определения `.xshd` — в `/config/syntax`, они дополняют и заменяют встроенные; проверено только под QEMU |
 | Скрипты: Lua и JavaScript | 🚫 | 🟡 | 🚫 | `LUA` (Lua-CSharp, Lua 5.2) и `JS` (Okojo, ECMAScript): `-e`, файл, приглашение; стадия конвейера — сообщение входит таблицей или объектом, выходит Expando или строкой (step212). У Lua `require` по `/bin/lua` и текущему каталогу, `init.lua`; у JS нет `require`/`import` и API Node и браузера; проверено только под QEMU |
-| Оболочка с синтаксисом bash | 🚫 | 🟡 | 🚫 | step236: `if`/`elif`/`else`, `while`, `until`, `for`, `case`, `break`, `continue`, `{ }`, `( )`, `!`, `&&` `\|\|` `;`, конвейер, и составная команда стадией (`for … done \| sort`); переменные `x=1`, `X=1 программа`, `export`, `$?` `$#` `$1` `"$@"`, `${x:-слово}` с `:=` `:+` `:?`, `$(…)` и обратные кавычки, `$((…))`, деление на поля, шаблоны путей `*` `?` `[a-z]`; `test` и `[`; `< файл`, `n> файл`, `n>> файл`, `n>&m`, `n>&-`; сценарии через несколько строк, `$1` из аргументов сценария; приглашение продолжает незакрытую конструкцию. Встроенные `cd` `pwd` `ls` `cat` `echo` `expect` `exit` `export` `unset` `env` `which` и др., программы по `PATH`, `.EXE` и `.DLL` (без аргументов); код конвейера — первой упавшей стадии. Редактор строки (ReadLine): история между сеансами, Tab (и по `$ИМЯ`, и внутри `KQL '…'`), Ctrl-клавиши. Жёлтое: нет функций, here-документов, `[[ ]]`, массивов, `&`; бесконечный цикл Ctrl+C не прервать; разбор — диалект bash, исполнение только этого набора, остальное отклоняется целиком с местом в строке
+| Оболочка с синтаксисом bash | 🚫 | 🟡 | 🚫 | step236: `if`/`elif`/`else`, `while`, `until`, `for`, `case`, `break`, `continue`, `{ }`, `( )`, `!`, `&&` `\|\|` `;`, конвейер, и составная команда стадией (`for … done \| sort`); переменные `x=1`, `X=1 программа`, `export`, `$?` `$#` `$1` `"$@"`, `${x:-слово}` с `:=` `:+` `:?`, `$(…)` и обратные кавычки, `$((…))`, деление на поля, шаблоны путей `*` `?` `[a-z]`; `test` и `[`; `< файл`, `n> файл`, `n>> файл`, `n>&m`, `n>&-`; сценарии через несколько строк, `$1` из аргументов сценария; приглашение продолжает незакрытую конструкцию. Встроенные `cd` `pwd` `ls` `cat` `echo` `expect` `exit` `export` `unset` `env` `which` и др.; `ls`, `df`, `history`, `which`, `help`, `buildinfo`, `env` и `export` без аргументов отдают в трубу объекты, на экран — текст (step259); программы по `PATH`, `.EXE` и `.DLL` (без аргументов); код конвейера — первой упавшей стадии. Редактор строки (ReadLine): история между сеансами, Tab (и по `$ИМЯ`, и внутри `KQL '…'`), Ctrl-клавиши. Жёлтое: нет функций, here-документов, `[[ ]]`, массивов, `&`; бесконечный цикл Ctrl+C не прервать; разбор — диалект bash, исполнение только этого набора, остальное отклоняется целиком с местом в строке
 | Две панели: лента и инспектор объектов | 🚫 | 🟡 | 🚫 | step219, step237: вывод последней стадии показывает оболочка. В ленте объект — одной строкой, серия однотипных — первой строкой и сводкой `▸ 1000 × T  #4`. Инспектор справа хранит вывод 16 последних команд: однотипные — таблицей по полям (`t` — деревом), одиночный объект — деревом; узлы раскрываются и сворачиваются, строки и байты (текст или hex) тоже там, но панель открывают только объекты. F12 показывает и прячет панель, Ctrl+Tab отдаёт ей клавиши, Esc возвращает; `inspect [N\|off]`, `p`/`n` — команда до и после. Одиночный объект раскрыт на столько уровней, сколько помещается. Настройки — переменные `INSPECTOR`, `INSPECTOR_WIDTH`, `INSPECTOR_KEEP`, `INSPECTOR_DEPTH`, `INSPECTOR_SUMMARY` (в `system.env` или `export` на ходу). Прокрутка основной — Shift+PgUp/PgDn. Жёлтое: выбирать в ленте нельзя — команда выбирается номером из сводки; мыши нет |
 | Изоляция процессов через MMU | 🚫 | 🚫 | 🚫 | это unikernel |
 | Параллельное исполнение по одному виртуальному адресу | 🚫 | 🚫 | 🟡 | потоки в одном ALC работают, несколько ALC в планах |
@@ -259,22 +259,22 @@ DOOM1.WAD, свои картриджи `.nes` и PowerShell для самой Sh
 
 ## Трубы
 
-Программы в SharpOS передают друг другу объекты, а не байты. `SAMPLE_PIPEGEN | PIPEFILT 3 | PIPECNT` в оболочке работает так же, как в bash. Но каждая стадия получает настоящий объект с полями: его не нужно разбирать из текста, и в кучу получателя он не копируется. Объект лежит в общей памяти обмена, и следующая стадия читает его прямо там.
+Программы в SharpOS передают друг другу объекты, а не байты. `SAMPLE_PIPEGEN | SAMPLE_PIPEFILT 3 | SAMPLE_PIPECNT` в оболочке работает так же, как в bash. Но каждая стадия получает настоящий объект с полями: его не нужно разбирать из текста, и в кучу получателя он не копируется. Объект лежит в общей памяти обмена, и следующая стадия читает его прямо там.
 
 ### В оболочке
 
 ```sh
-SAMPLE_PIPEGEN 10                                   # десять LogEntry на экран
-SAMPLE_PIPEGEN 1000 | PIPEFILT 3 | PIPECNT          # фильтр со своим классом, счётчик без класса
+SAMPLE_PIPEGEN 10                                         # десять LogEntry на экран
+SAMPLE_PIPEGEN 1000 | SAMPLE_PIPEFILT 3 | SAMPLE_PIPECNT  # фильтр со своим классом, счётчик без класса
 SAMPLE_PIPEGEN 100 | KQL 'where Level >= 3 | summarize n = count() by Level'
-SAMPLE_PIPEGEN 100 | KQL                            # kql (LogEntry)> запрос, Tab — столбцы LogEntry
-SAMPLE_PIPESYNTH 20 | VIEWFILT 3                        # тип, которого нет ни в одной программе
-SAMPLE_PIPEGEN 1000 | PIPESPY a | PIPESPY b | PIPECNT   # обе стадии видят объект по одному адресу
+SAMPLE_PIPEGEN 100 | KQL                                  # kql (LogEntry)> запрос, Tab — столбцы LogEntry
+SAMPLE_PIPESYNTH 20 | SAMPLE_VIEWFILT 3                   # тип, которого нет ни в одной программе
+SAMPLE_PIPEGEN 1000 | SAMPLE_PIPESPY a | SAMPLE_PIPESPY b | SAMPLE_PIPECNT   # обе стадии видят объект по одному адресу
 SAMPLE_PIPEGEN 20 | LUA -e "return function(m) m.Square = m.Level * m.Level return m end" | JS -e "m => ({...m, Even: m.Level % 2 == 0})" | KQL 'where tobool(Even)'
 FETCH | KQL 'project-away Storage, Input' | LUA -e "return strings" | CONVERT --to jsonl | JSON2DIR   # числа и bool строками: json2dir берёт только строки
 ```
 
-`PIPESPY` печатает адрес, по которому пришло сообщение. Две такие стадии подряд показывают один и тот же адрес: это один объект проходит через четыре программы.
+`SAMPLE_PIPESPY` печатает адрес, по которому пришло сообщение. Две такие стадии подряд показывают один и тот же адрес: это один объект проходит через четыре программы.
 
 Код конвейера — код первой слева стадии, которая завершилась не с 0 и не с 141. 141 означает тихий выход: следующая стадия закрыла свой вход раньше, например `KQL '… | take 5'`. Если стадия упала посреди потока, её выход обрывается. Сосед видит сбой, а не обычный конец данных, и не примет половину ответа за целый.
 
@@ -309,7 +309,7 @@ READ log.json | CONVERT --from json | KQL 'where Level == 4'
 READ log.pipe | CONVERT --to cbor > log.cbor          # читается на хосте: python -c "import cbor2; ..."
 READ data.bin --bytes                                 # любой файл как сырые байты
 READ boot.log --bytes | LINES | KQL 'take 3'          # поток байтов в строки, по мере прихода
-SAMPLE_PIPEGEN 3 | BYTES --chunk 1 | PIPECNT          # и обратно в байты, по одному
+SAMPLE_PIPEGEN 3 | BYTES --chunk 1 | SAMPLE_PIPECNT   # и обратно в байты, по одному
 READ log.pipe --externalpipe                          # только сообщения: не externalpipe — отказ (1)
 ```
 
@@ -350,8 +350,8 @@ Pipe.Read<LogEntry>().Where(e => e.Level >= min).WriteTo();
 Класс не обязателен. Через вид (`View`) можно читать любое сообщение по описанию, которое прислал писатель:
 
 ```csharp
-Pipe.Read().Where(v => v["Level"] >= min).WriteTo();    // VIEWFILT: работает и с SAMPLE_PIPESYNTH, и с Expando из JSON
-foreach (View v in Pipe.Read()) n++;                     // PIPECNT
+Pipe.Read().Where(v => v["Level"] >= min).WriteTo();    // SAMPLE_VIEWFILT: работает и с SAMPLE_PIPESYNTH, и с Expando из JSON
+foreach (View v in Pipe.Read()) n++;                     // SAMPLE_PIPECNT
 ```
 
 `Expando` — объект без класса, словарь имён в порядке добавления. Ходит по трубе как любой `[Message]`:
@@ -408,9 +408,9 @@ Pipe.Read("myapp.log").WriteTo(Pipe.To("CONVERT --to json | WRITE errors.json"))
 | папка | что там |
 |---|---|
 | `/EFI/BOOT` | `BOOTX64.EFI` — ядро |
-| `/bin` | программы: оболочка, лаунчер, `READ`, `WRITE`, `CONVERT`, `KQL`, примеры `SAMPLE_PIPEGEN`, `SAMPLE_PIPESYNTH` |
-| `/games` | игры вместе с данными: DOOM и WAD, эмуляторы NES и картридж |
-| `/tests` | батарея, её данные и тестовые стадии труб (`PIPEFILT`, `PIPECNT`, `PIPESPY`, `VIEWFILT`); только в сборке с тестами |
+| `/bin` | программы: оболочка, лаунчер, `READ`, `WRITE`, `CONVERT`, `KQL`; примеры труб `SAMPLE_PIPEGEN`, `SAMPLE_PIPESYNTH`, `SAMPLE_PIPEFILT`, `SAMPLE_PIPECNT`, `SAMPLE_PIPESPY`, `SAMPLE_VIEWFILT` — во всех сборках |
+| `/games` | игры вместе с данными: DOOM и WAD, эмуляторы NES и картридж; демо `DONUT`, `LIFE`, `FLUID` |
+| `/tests` | батарея и её данные; только в сборке с тестами |
 | `/config` | `system.env` — что запускать после загрузки и окружение для всего, что запускает ядро; сценарий батареи |
 | `/home` | рабочая папка по умолчанию |
 | `/system` | для системы помимо ядра, пока пусто |
@@ -459,9 +459,9 @@ PSReadLine работает полностью: цвета, Tab-дополнен
 - **[ManagedDoom](https://github.com/sinshu/managed-doom)** (sinshu, GPL-2.0) - играбелен, со звуком и музыкой. GPL-код изолирован в отдельном приложении и в ядро не линкуется.
 - **[MeltySynth](https://github.com/sinshu/meltysynth)** (Nobuaki Tanaka, MIT, `vendor/MeltySynth/`) - синтез MIDI по SoundFont для музыки DOOM.
 - **TimGM6mb** (Tim Brechbill, GPL-2.0, `vendor/TimGM6mb/`) - SoundFont General MIDI для музыки DOOM, `\games\TimGM6mb.sf2`.
-- **[TriCNES](https://github.com/100thCoin/TriCNES)** (Chris Siebert, MIT, подмодуль) - эмулятор NES, точный: 141/141 на [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin), но для игр бывает медленноват.
+- **[TriCNES](https://github.com/100thCoin/TriCNES)** (Chris Siebert, MITNC-1.0 — MIT с исключением Anthropic/Claude, подмодуль; до `dbe2f7a` включительно — MIT) - эмулятор NES, точный: 146/147 на [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin), но для игр бывает медленноват.
 - **[Fami](https://github.com/RupertAvery/Fami)** (David Khristepher Santos, MIT, подмодуль) - эмулятор NES, играбелен, не идеален.
-- **[AccuracyCoin](https://github.com/100thCoin/AccuracyCoin)** (Chris Siebert, MIT, `vendor/AccuracyCoin/`) - картридж с тестами точности NES, `\games\ACCURACYCOIN.NES`.
+- **[AccuracyCoin](https://github.com/100thCoin/AccuracyCoin)** (Chris Siebert, MITNC-1.0, `vendor/AccuracyCoin/`) - картридж с тестами точности NES, `\games\ACCURACYCOIN.NES`.
 - **[Famidash](https://github.com/tfdsoft/famidash)** (Team Famidash, MIT, `vendor/FamiDash/`, сборка Huge Man 1.3.0 beta с itch.io) - игра для NES, `\games\FAMIDASH.NES`.
 - **[json2dir](https://github.com/json2dir-guru/json2dir-aot)** (json2dir-guru, MIT, `vendor/json2dir/`) - дерево файлов по JSON: `READ tree.json | JSON2DIR`. FAT-версия: ссылки отказывают, `script` — обычный файл.
 

@@ -9,7 +9,7 @@
     <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
 
-  <!-- SharpOS freestanding win-x64 PE build of TriCNES (MIT, Chris Siebert).
+  <!-- SharpOS freestanding win-x64 PE build of TriCNES (MITNC-1.0, Chris Siebert).
        https://github.com/100thCoin/TriCNES
 
        Layout: this folder is ours, TriCNES\ inside it is the pristine upstream

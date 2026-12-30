@@ -331,8 +331,15 @@ namespace System.Collections.Generic
 
         public int FindIndex(Predicate<T> match) => FindIndex(0, _size, match);
 
+        public int FindIndex(int startIndex, Predicate<T> match)
+            => FindIndex(startIndex, _size - startIndex, match);
+
         public int FindIndex(int startIndex, int count, Predicate<T> match)
         {
+            if ((uint)startIndex > (uint)_size)
+                throw new ArgumentOutOfRangeException(nameof(startIndex), "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+            if (count < 0 || startIndex > _size - count)
+                throw new ArgumentOutOfRangeException(nameof(count), "Count must be positive and count must refer to a location within the string/array/collection.");
             if (match == null) throw new ArgumentNullException(nameof(match));
 
             int end = startIndex + count;
@@ -385,6 +392,43 @@ namespace System.Collections.Generic
 
             for (int i = _size - 1; i >= 0; i--)
                 if (match(_items[i])) return i;
+            return -1;
+        }
+
+        // FindLastIndex(startIndex[, count], match): List.cs of System.Private.CoreLib
+        // (MIT), ThrowHelper spelled out (step259: Meziantou.Framework.Language).
+        public int FindLastIndex(int startIndex, Predicate<T> match)
+            => FindLastIndex(startIndex, startIndex + 1, match);
+
+        public int FindLastIndex(int startIndex, int count, Predicate<T> match)
+        {
+            if (match == null) throw new ArgumentNullException(nameof(match));
+
+            if (_size == 0)
+            {
+                // Special case for 0 length List
+                if (startIndex != -1)
+                    throw new ArgumentOutOfRangeException(nameof(startIndex), "Index was out of range. Must be non-negative and less than the size of the collection.");
+            }
+            else
+            {
+                // Make sure we're not out of range
+                if ((uint)startIndex >= (uint)_size)
+                    throw new ArgumentOutOfRangeException(nameof(startIndex), "Index was out of range. Must be non-negative and less than the size of the collection.");
+            }
+
+            // 2nd half of this also catches when startIndex == MAXINT, so MAXINT - 0 + 1 == -1, which is < 0.
+            if (count < 0 || startIndex - count + 1 < 0)
+                throw new ArgumentOutOfRangeException(nameof(count), "Count must be positive and count must refer to a location within the string/array/collection.");
+
+            int endIndex = startIndex - count;
+            for (int i = startIndex; i > endIndex; i--)
+            {
+                if (match(_items[i]))
+                {
+                    return i;
+                }
+            }
             return -1;
         }
 

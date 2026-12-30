@@ -13,7 +13,28 @@ namespace System.Collections.Generic
     {
         public static Comparer<T> Default => new DefaultComparerImpl<T>();
 
+        // Create and ComparisonComparer<T>: Comparer.cs of System.Private.CoreLib
+        // (MIT), as they are (step259: ImmutableArray<T>.Sort takes a Comparison).
+        public static Comparer<T> Create(Comparison<T> comparison)
+        {
+            ArgumentNullException.ThrowIfNull(comparison);
+
+            return new ComparisonComparer<T>(comparison);
+        }
+
         public abstract int Compare(T x, T y);
+    }
+
+    internal sealed class ComparisonComparer<T> : Comparer<T>
+    {
+        private readonly Comparison<T> _comparison;
+
+        public ComparisonComparer(Comparison<T> comparison)
+        {
+            _comparison = comparison;
+        }
+
+        public override int Compare(T x, T y) => _comparison(x!, y!);
     }
 
     internal sealed class DefaultComparerImpl<T> : Comparer<T>

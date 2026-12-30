@@ -6,7 +6,7 @@ using SharpOS.Std.Pipes;
 
 namespace PipeApps
 {
-    // PIPESPY [label] — a stage that shows what a pipe carries (step197).
+    // SAMPLE_PIPESPY [label] — a stage that shows what a pipe carries (step197).
     // Every message goes on as it came, untranslated; the first three are
     // described on the screen: the address of the object that arrived, the
     // address of an object this program makes itself (its own heap, for
@@ -15,7 +15,7 @@ namespace PipeApps
     //
     // Two of them in one pipeline print the same addresses:
     //
-    //     SAMPLE_PIPEGEN 1000 | PIPESPY a | PIPESPY b | PIPECNT
+    //     SAMPLE_PIPEGEN 1000 | SAMPLE_PIPESPY a | SAMPLE_PIPESPY b | SAMPLE_PIPECNT
     //
     // one object crossing four programs, not a byte string parsed into new
     // objects at every step — which would put each copy in its reader's heap

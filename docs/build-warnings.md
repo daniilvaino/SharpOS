@@ -44,7 +44,8 @@
 
 | Где | Коды | Причина |
 |---|---|---|
-| `apps_native/Fami/Fami/`, `apps_native/TriCNES/TriCNES/` | CS0162, CS0168, CS0169, CS0414, CS0675 | Подмодули апстрима; `.editorconfig` уровнем выше. |
+| `apps_native/Fami/Fami/` | CS0168, CS0169, CS0414, CS0675 | Подмодуль апстрима; `.editorconfig` уровнем выше. |
+| `apps_native/TriCNES/TriCNES/` | CS0162, CS0169, CS0219, CS0414, CS0649 | Подмодуль апстрима; `.editorconfig` уровнем выше. CS0219/CS0649 — с перестройки PPU (`dbe2f7a`): отладочные `DeepLog_*` и неиспользуемые биты регистров. |
 | `vendor/XtermSharp/` | CS0162, CS0168, CS0169, CS0414 | Апстрим. |
 | `vendor/SharpCompress/` | CS0162 | Апстрим: ветки для `\` при `Path.DirectorySeparatorChar` = `'/'` недостижимы. |
 | `vendor/Terminal.Gui/Terminal.Gui/` | CS0649 | Апстрим; `SharpOS/` — наш и не заглушён. |

@@ -115,6 +115,9 @@ namespace SharpOS.Std.Pipes
             return new PipeWriteEnd(copy);
         }
 
+        /// <summary>Whether this end feeds a screen pipe shown by the shell.</summary>
+        public bool IsScreen => Pipe.IsScreenEnd(Peek());
+
         /// <summary>A writer of <typeparamref name="T"/> on this end; the type is checked against the reader's, if it declared one.</summary>
         public PipeWriter<T> Write<T>() where T : class
         {
@@ -122,6 +125,33 @@ namespace SharpOS.Std.Pipes
             writer.Closed = Closed;
             Closed = null;
             return writer;
+        }
+
+        /// <summary>
+        /// A writer of <typeparamref name="T"/> on this end with hints for whoever prints it
+        /// (same semantics as <see cref="Pipe.Write{T}(PipeHints)"/>).
+        /// </summary>
+        public PipeWriter<T> Write<T>(PipeHints hints) where T : class
+        {
+            int handle = Take("the pipe end is already open");
+            if ((hints & PipeHints.NotForTerminal) != 0 && Pipe.HintsHonoured)
+                PipeTransport.Attributes(handle, (uint)PipeAttributes.NotForTerminal, (uint)PipeAttributes.NotForTerminal, out _);
+            PipeWriter<T> writer = Pipe.OpenWriter<T>(handle, "the pipe");
+            writer.Closed = Closed;
+            Closed = null;
+            return writer;
+        }
+
+        /// <summary>
+        /// Terminal text on this end: raw screen chunks when this is a screen pipe,
+        /// or console-text lines (controls stripped when saved as plain text) otherwise.
+        /// </summary>
+        public System.IO.TextWriter WriteTerminalText()
+        {
+            int handle = Take("the pipe end is already open");
+            return Pipe.IsScreenEnd(handle)
+                ? Pipe.ScreenTextWriter(handle, "stdtext")
+                : Pipe.ConsoleTextWriter(handle, "stdtext");
         }
     }
 
@@ -343,7 +373,7 @@ namespace SharpOS.Std.Pipes
 
         // Terminal text into a pipe that is not the screen: a line a message,
         // the pipe marked so a reader making plain text drops the controls.
-        private static TextWriter ConsoleTextWriter(int handle, string what)
+        internal static TextWriter ConsoleTextWriter(int handle, string what)
         {
             PipeTransport.Attributes(handle, (uint)PipeAttributes.ConsoleText, (uint)PipeAttributes.ConsoleText, out _);
             return new PipeTextWriter(OpenWriter<string>(handle, what));

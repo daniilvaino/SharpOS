@@ -78,6 +78,27 @@ namespace System
             return -1;
         }
 
+        // LastIndexOfAny(value0, value1) and StartsWith/EndsWith(value) (.NET 9)
+        // (step259: Meziantou.Framework.Language).
+        public static int LastIndexOfAny<T>(this ReadOnlySpan<T> span, T value0, T value1) where T : IEquatable<T>
+        {
+            for (int i = span.Length - 1; i >= 0; i--)
+            {
+                T item = span[i];
+                if (item.Equals(value0) || item.Equals(value1)) return i;
+            }
+            return -1;
+        }
+
+        public static int LastIndexOfAny<T>(this Span<T> span, T value0, T value1) where T : IEquatable<T> =>
+            LastIndexOfAny((ReadOnlySpan<T>)span, value0, value1);
+
+        public static bool StartsWith<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>? =>
+            span.Length != 0 && (span[0]?.Equals(value) ?? (object?)value is null);
+
+        public static bool EndsWith<T>(this ReadOnlySpan<T> span, T value) where T : IEquatable<T>? =>
+            span.Length != 0 && (span[^1]?.Equals(value) ?? (object?)value is null);
+
         public static int LastIndexOfAny<T>(this ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T>
         {
             for (int i = span.Length - 1; i >= 0; i--)

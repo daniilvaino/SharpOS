@@ -1,8 +1,9 @@
 # Iced — vendored cut
 
 **Upstream:** https://github.com/icedland/iced (C# tree, `src/csharp/Intel/Iced/`)
-**Version:** v1.21.0 — found later by file hashes (step229): `BlockEncoderInternal/Instr.cs`
-is as from 1.21.0, `FormatterOptions.cs` as before 1.22.0.
+**Version:** v1.22.0 (`cae65b1`, 2026-10-31; step259). From v1.21.0 (found by file
+hashes, step229) the C# tree changed in `Intel/FormatterOptions.cs` only — three
+lines, taken; the formatter is not compiled here anyway.
 **License:** MIT (see [LICENSE.txt](LICENSE.txt)) — © iced project
 **Purpose:** emitting x86-64 machine code from C#, which is how this project
 writes assembly at all: the language rule says no `.asm` in the tree, so an
