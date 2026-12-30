@@ -184,15 +184,13 @@ namespace System
         {
             if ((uint)_length > (uint)destination.Length)
                 SpanHelpers.Halt();
-            for (int i = 0; i < _length; i++)
-                Unsafe.Add(ref destination._reference, i) = Unsafe.Add(ref _reference, i);
+            SpanHelpers.CopyElements(ref destination._reference, ref _reference, _length);
         }
 
         public bool TryCopyTo(Span<T> destination)
         {
             if ((uint)_length > (uint)destination.Length) return false;
-            for (int i = 0; i < _length; i++)
-                Unsafe.Add(ref destination._reference, i) = Unsafe.Add(ref _reference, i);
+            SpanHelpers.CopyElements(ref destination._reference, ref _reference, _length);
             return true;
         }
 
@@ -306,6 +304,27 @@ namespace System
                 }
             }
             return true;
+        }
+
+        // CopyTo/TryCopyTo of Span and ReadOnlySpan. BCL copies with
+        // Buffer.Memmove: the two may overlap. A forward loop smeared the first
+        // element over the rest when the destination began inside the source
+        // (Okojo's toFixed shifts digits right by one: "123.456" came out
+        // "123.444"). Element by element, so a reference is never half-written.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void CopyElements<T>(ref T destination, ref T source, int length)
+        {
+            if (Unsafe.IsAddressGreaterThan(ref destination, ref source) &&
+                (nuint)(nint)Unsafe.ByteOffset(ref source, ref destination) < (nuint)length * (nuint)Unsafe.SizeOf<T>())
+            {
+                for (int i = length - 1; i >= 0; i--)
+                    Unsafe.Add(ref destination, i) = Unsafe.Add(ref source, i);
+            }
+            else
+            {
+                for (int i = 0; i < length; i++)
+                    Unsafe.Add(ref destination, i) = Unsafe.Add(ref source, i);
+            }
         }
 
         // Was `while (true) ;`. Shared by Span, ReadOnlySpan, MemoryExtensions

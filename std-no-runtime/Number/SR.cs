@@ -50,6 +50,12 @@ namespace System
         internal const string Overflow_UInt32 = "Value was either too large or too small for a UInt32.";
         internal const string Overflow_UInt64 = "Value was either too large or too small for a UInt64.";
 
+        // Int128.cs, UInt128.cs and their parsers in Number.Parsing.Integer.cs.
+        internal const string Arg_MustBeInt128 = "Object must be of type Int128.";
+        internal const string Arg_MustBeUInt128 = "Object must be of type UInt128.";
+        internal const string Overflow_Int128 = "Value was either too large or too small for an Int128.";
+        internal const string Overflow_UInt128 = "Value was either too large or too small for a UInt128.";
+
         internal static string Format(string resourceFormat, params object?[]? args) =>
             args is null || args.Length == 0 ? resourceFormat : string.Format(resourceFormat, args);
 

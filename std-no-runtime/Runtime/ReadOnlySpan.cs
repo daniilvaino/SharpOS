@@ -152,15 +152,13 @@ namespace System
         {
             if ((uint)_length > (uint)destination.Length)
                 SpanHelpers.Halt();
-            for (int i = 0; i < _length; i++)
-                Unsafe.Add(ref destination._reference, i) = Unsafe.Add(ref _reference, i);
+            SpanHelpers.CopyElements(ref destination._reference, ref _reference, _length);
         }
 
         public bool TryCopyTo(Span<T> destination)
         {
             if ((uint)_length > (uint)destination.Length) return false;
-            for (int i = 0; i < _length; i++)
-                Unsafe.Add(ref destination._reference, i) = Unsafe.Add(ref _reference, i);
+            SpanHelpers.CopyElements(ref destination._reference, ref _reference, _length);
             return true;
         }
 

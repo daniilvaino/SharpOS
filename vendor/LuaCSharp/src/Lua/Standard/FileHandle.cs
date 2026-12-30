@@ -46,27 +46,26 @@ public sealed class FileHandle : ILuaUserData
 
     public bool IsOpen => stream?.IsOpen ?? false;
 
-    LuaTable? ILuaUserData.Metatable
-    {
-        get => fileHandleMetatable;
-        set => fileHandleMetatable = value;
-    }
+    LuaTable? ILuaUserData.Metatable { get; set; }
 
-    static LuaTable? fileHandleMetatable;
-
-    static FileHandle()
+    internal static LuaTable CreateMetatable()
     {
-        fileHandleMetatable = new(0, 1);
-        fileHandleMetatable[Metamethods.Index] = IndexMetamethod;
-        fileHandleMetatable["__tostring"] = ToStringFunction;
+        LuaTable metatable = new(0, 2);
+        metatable[Metamethods.Index] = IndexMetamethod;
+        metatable["__tostring"] = ToStringFunction;
+        return metatable;
     }
 
     public FileHandle(Stream stream, LuaFileOpenMode mode)
         : this(/* SharpOS cut: no static interface members */ LuaStreamDefaults.CreateFromStream(stream, mode)) { }
 
     public FileHandle(ILuaStream stream)
+        : this(stream, CreateMetatable()) { }
+
+    internal FileHandle(ILuaStream stream, LuaTable metatable)
     {
         this.stream = stream;
+        ((ILuaUserData)this).Metatable = metatable;
     }
 
     public ValueTask<double?> ReadNumberAsync(CancellationToken cancellationToken)
@@ -132,7 +131,16 @@ public sealed class FileHandle : ILuaUserData
         if (stream == null || !stream.IsOpen)
             throw new ObjectDisposedException(nameof(FileHandle));
 
-        await stream.CloseAsync(cancellationToken);
+        try
+        {
+            await stream.CloseAsync(cancellationToken);
+        }
+        catch
+        {
+            if (stream is { IsOpen: false })
+                stream = null!;
+            throw;
+        }
         stream = null!;
     }
 
@@ -185,13 +193,17 @@ public sealed class FileHandle : ILuaUserData
         (context, cancellationToken) =>
         {
             var file = context.GetArgument<FileHandle>(0);
-            var format = context.HasArgument(1) ? context.Arguments[1] : "*l";
+            if (!file.IsOpen)
+                throw new LuaRuntimeException(context.State, "attempt to use a closed file");
+            var upValues = new LuaValue[context.ArgumentCount];
+            upValues[0] = new(file);
+            context.Arguments[1..].CopyTo(upValues.AsSpan(1));
 
             return new(
                 context.Return(
                     new CSharpClosure(
                         "iterator",
-                        [new(file), format],
+                        upValues,
                         static async (context, cancellationToken) =>
                         {
                             var upValues = context.GetCsClosure()!.UpValues.AsMemory();
@@ -239,8 +251,15 @@ public sealed class FileHandle : ILuaUserData
         (context, cancellationToken) =>
         {
             var file = context.GetArgument<FileHandle>(0);
-            var whence = context.HasArgument(1) ? context.GetArgument<string>(1) : "cur";
-            var offset = context.HasArgument(2) ? context.GetArgument<int>(2) : 0;
+            var whence = context.HasArgument(1) ? context.GetStringArgument(1) : "cur";
+            var number = context.HasArgument(2) ? context.GetArgument<double>(2) : 0;
+            if (
+                number < long.MinValue
+                || number >= 9223372036854775808d
+                || number != Math.Truncate(number)
+            )
+                LuaRuntimeException.BadArgumentNumberIsNotInteger(context.State, 3);
+            var offset = (long)number;
 
             if (whence is not ("set" or "cur" or "end"))
             {
@@ -252,7 +271,7 @@ public sealed class FileHandle : ILuaUserData
 
             try
             {
-                return new(context.Return(file.Seek(whence, (long)offset)));
+                return new(context.Return(file.Seek(whence, offset)));
             }
             catch (IOException ex)
             {
@@ -272,8 +291,8 @@ public sealed class FileHandle : ILuaUserData
         (context, cancellationToken) =>
         {
             var file = context.GetArgument<FileHandle>(0);
-            var mode = context.GetArgument<string>(1);
-            var size = context.HasArgument(2) ? context.GetArgument<int>(2) : -1;
+            var mode = context.GetStringArgument(1);
+            var size = context.HasArgument(2) ? context.GetIntegerArgument(2) : -1;
 
             file.SetVBuf(mode, size);
 

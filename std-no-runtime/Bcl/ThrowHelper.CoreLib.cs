@@ -40,6 +40,20 @@ namespace System
             throw new ArgumentOutOfRangeException("index", SR.ArgumentOutOfRange_NeedNonNegNum);
         }
 
+        // Int128.Log2 (Int128.cs).
+        [DoesNotReturn]
+        internal static void ThrowValueArgumentOutOfRange_NeedNonNegNumException()
+        {
+            throw new ArgumentOutOfRangeException("value", SR.ArgumentOutOfRange_NeedNonNegNum);
+        }
+
+        // UInt128 / Int128 division (UInt128.cs, Int128.cs).
+        [DoesNotReturn]
+        internal static void ThrowDivideByZeroException()
+        {
+            throw new DivideByZeroException();
+        }
+
         [DoesNotReturn]
         internal static void ThrowArgumentException_Argument_IncompatibleArrayType()
         {

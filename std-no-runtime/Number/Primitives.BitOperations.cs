@@ -9,6 +9,7 @@ namespace System
     {
         public static ulong PopCount(ulong value) => (ulong)BitOperations.PopCount(value);
         public static ulong TrailingZeroCount(ulong value) => (ulong)BitOperations.TrailingZeroCount(value);
+        public static ulong Log2(ulong value) => (ulong)BitOperations.Log2(value);
     }
 
     public partial struct UInt32

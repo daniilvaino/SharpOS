@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using Lua.CodeAnalysis.Compilation;
 using Lua.Internal;
 using Lua.Internal.CompilerServices;
 using Lua.IO;
@@ -22,15 +23,30 @@ public static class LuaStateExtensions
             : state.Load(module.ReadText(), module.Name);
     }
 
-    /// <summary>Loads a file whose name is .NET text, including in byte-string mode.</summary>
+    /// <summary>Loads a file whose name is .NET text, or standard input when null.</summary>
     public static async ValueTask<LuaClosure> LoadFileAsync(
         this LuaState state,
-        string fileName,
+        string? fileName,
         string mode,
         LuaTable? environment,
         CancellationToken cancellationToken
     )
     {
+        if (fileName is null)
+        {
+            var input = state.Platform.StandardIO.Input;
+            if (input is StandardIOStream standardInput)
+                input = standardInput.InnerStream;
+            return await LoadStreamAsync(
+                state,
+                input,
+                "=stdin",
+                mode,
+                environment,
+                cancellationToken
+            );
+        }
+
         var name = state.Platform.EncodeText("@" + fileName);
         using var stream = await state.GlobalState.Platform.FileSystem.Open(
             fileName,
@@ -38,11 +54,23 @@ public static class LuaStateExtensions
             cancellationToken
         );
 
+        return await LoadStreamAsync(state, stream, name, mode, environment, cancellationToken);
+    }
+
+    static async ValueTask<LuaClosure> LoadStreamAsync(
+        LuaState state,
+        ILuaStream stream,
+        string name,
+        string mode,
+        LuaTable? environment,
+        CancellationToken cancellationToken
+    )
+    {
         LuaClosure closure;
         if (stream is ILuaByteStream byteStream)
         {
             var firstByte = await byteStream.ReadByteAsync(cancellationToken);
-            if (firstByte != '\e' && !mode.Contains('t'))
+            if (firstByte is not ('\e' or '#' or 0xEF) && !mode.Contains('t'))
             {
                 throw new Exception("attempt to load a text chunk (mode is 'b')");
             }
@@ -57,7 +85,22 @@ public static class LuaStateExtensions
                 source.GetSpan(1)[0] = (byte)firstByte;
                 source.Advance(1);
                 await byteStream.ReadBytesAsync(source, cancellationToken);
-                closure = state.LoadCore(source.WrittenSpan, name, mode, environment);
+                var bytes = source.WrittenSpan;
+                var chunk = BomUtility.SkipUtf8Bom(bytes);
+                var text = bytes;
+                if (!chunk.IsEmpty && chunk[0] == '#')
+                {
+                    var newline = chunk.IndexOf((byte)'\n');
+                    text = newline < 0 ? default : chunk[newline..];
+                    chunk = newline < 0 ? default : chunk[(newline + 1)..];
+                }
+                // Keep the comment's newline for text source line numbers.
+                closure = state.LoadCore(
+                    !chunk.IsEmpty && chunk[0] == '\e' ? chunk : text,
+                    name,
+                    mode,
+                    environment
+                );
             }
         }
         else if (!mode.Contains('t'))
@@ -67,7 +110,15 @@ public static class LuaStateExtensions
         else
         {
             var source = await stream.ReadAllAsync(cancellationToken);
-            closure = state.LoadCore(source, name, environment);
+            var text = source.AsSpan();
+            if (!text.IsEmpty && text[0] == '\uFEFF')
+                text = text[1..];
+            if (!text.IsEmpty && text[0] == '#')
+            {
+                var newline = text.IndexOf('\n');
+                text = newline < 0 ? default : text[newline..];
+            }
+            closure = state.LoadCore(text, name, environment);
         }
 
         return closure;
@@ -344,7 +395,8 @@ public static class LuaStateExtensions
             state,
             value,
             OpCode.Unm,
-            cancellationToken
+            cancellationToken,
+            isHostCall: true
         );
     }
 
@@ -359,7 +411,7 @@ public static class LuaStateExtensions
             return new(str.Length);
         }
 
-        if (value.TryReadTable(out var table))
+        if (value.TryReadTable(out var table) && table.Metatable is null)
         {
             return new(table.ArrayLength);
         }
@@ -368,7 +420,8 @@ public static class LuaStateExtensions
             state,
             value,
             OpCode.Len,
-            cancellationToken
+            cancellationToken,
+            isHostCall: true
         );
     }
 
@@ -377,6 +430,14 @@ public static class LuaStateExtensions
         LuaValue x,
         LuaValue y,
         CancellationToken cancellationToken = default
+    ) => LessThanCoreAsync(state, x, y, cancellationToken, isHostCall: true);
+
+    internal static ValueTask<bool> LessThanCoreAsync(
+        this LuaState state,
+        LuaValue x,
+        LuaValue y,
+        CancellationToken cancellationToken,
+        bool isHostCall = false
     )
     {
         if (x.TryReadNumber(out var numX) && y.TryReadNumber(out var numY))
@@ -395,7 +456,8 @@ public static class LuaStateExtensions
             x,
             y,
             OpCode.Lt,
-            cancellationToken
+            cancellationToken,
+            isHostCall
         );
     }
 
@@ -422,7 +484,8 @@ public static class LuaStateExtensions
             x,
             y,
             OpCode.Le,
-            cancellationToken
+            cancellationToken,
+            isHostCall: true
         );
     }
 
@@ -443,7 +506,8 @@ public static class LuaStateExtensions
             x,
             y,
             OpCode.Eq,
-            cancellationToken
+            cancellationToken,
+            isHostCall: true
         );
     }
 
@@ -467,7 +531,8 @@ public static class LuaStateExtensions
             state,
             table,
             key,
-            cancellationToken
+            cancellationToken,
+            isHostCall: true
         );
     }
 
@@ -477,6 +542,15 @@ public static class LuaStateExtensions
         LuaValue key,
         LuaValue value,
         CancellationToken cancellationToken = default
+    ) => SetTableCoreAsync(state, table, key, value, cancellationToken, isHostCall: true);
+
+    internal static ValueTask SetTableCoreAsync(
+        this LuaState state,
+        LuaValue table,
+        LuaValue key,
+        LuaValue value,
+        CancellationToken cancellationToken,
+        bool isHostCall = false
     )
     {
         if (key.TryReadNumber(out var numB))
@@ -489,10 +563,10 @@ public static class LuaStateExtensions
 
         if (table.TryReadTable(out var luaTable))
         {
-            ref var valueRef = ref luaTable.FindValue(key);
+            ref var valueRef = ref luaTable.FindValueForWrite(key);
             if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type != LuaValueType.Nil)
             {
-                valueRef = value;
+                luaTable.SetExistingValue(key, ref valueRef, value);
                 return default;
             }
         }
@@ -502,7 +576,8 @@ public static class LuaStateExtensions
             table,
             key,
             value,
-            cancellationToken
+            cancellationToken,
+            isHostCall
         );
     }
 
@@ -531,7 +606,7 @@ public static class LuaStateExtensions
         CancellationToken cancellationToken = default
     )
     {
-        return LuaVirtualMachine.Call(state, funcIndex, funcIndex, cancellationToken);
+        return state.CallAsync(funcIndex, funcIndex, cancellationToken);
     }
 
     public static ValueTask<int> CallAsync(
@@ -541,7 +616,35 @@ public static class LuaStateExtensions
         CancellationToken cancellationToken = default
     )
     {
-        return LuaVirtualMachine.Call(state, funcIndex, returnBase, cancellationToken);
+        if (state.ErrorHandlerIndex == 0)
+            return LuaVirtualMachine.Call(state, funcIndex, returnBase, cancellationToken);
+        return Impl(state, funcIndex, returnBase, cancellationToken);
+
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        static async ValueTask<int> Impl(
+            LuaState state,
+            int funcIndex,
+            int returnBase,
+            CancellationToken cancellationToken
+        )
+        {
+            // Host callers can catch the error before it propagates back into Lua.
+            var previousHandler = state.ErrorHandlerIndex;
+            state.ErrorHandlerIndex = 0;
+            try
+            {
+                return await LuaVirtualMachine.Call(
+                    state,
+                    funcIndex,
+                    returnBase,
+                    cancellationToken
+                );
+            }
+            finally
+            {
+                state.ErrorHandlerIndex = previousHandler;
+            }
+        }
     }
 
     public static ValueTask<LuaValue[]> CallAsync(
@@ -552,8 +655,7 @@ public static class LuaStateExtensions
     )
     {
         var funcIndex = state.Stack.Count;
-        state.Stack.Push(function);
-        state.Stack.PushRange(arguments);
+        state.Stack.PushRange(function, arguments);
         return Impl(state, funcIndex, cancellationToken);
 
         [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
@@ -563,10 +665,18 @@ public static class LuaStateExtensions
             CancellationToken cancellationToken
         )
         {
-            await LuaVirtualMachine.Call(state, funcIndex, funcIndex, cancellationToken);
-            var count = state.Stack.Count - funcIndex;
-            using var results = state.ReadStack(count);
-            return results.AsSpan().ToArray();
+            var previousHandler = state.ErrorHandlerIndex;
+            state.ErrorHandlerIndex = 0;
+            try
+            {
+                await LuaVirtualMachine.Call(state, funcIndex, funcIndex, cancellationToken);
+                return state.Stack.AsSpan()[funcIndex..].ToArray();
+            }
+            finally
+            {
+                state.ErrorHandlerIndex = previousHandler;
+                state.Stack.PopUntil(funcIndex);
+            }
         }
     }
 }

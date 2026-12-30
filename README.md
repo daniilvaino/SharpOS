@@ -174,7 +174,7 @@ DOOM1.WAD, свои картриджи `.nes` и PowerShell для самой Sh
 | Коллекции (`List<T>`, `Dictionary<K,V>` и т. д.) | ✅ | ✅ | ✅ | порты из BCL |
 | `SortedDictionary` | 🟡 | 🟡 | ✅ | внутри сортированный массив: вставка линейная |
 | LINQ | ✅ | ✅ | ✅ | своя мини-реализация `System.Linq.Enumerable` |
-| `string.Format`, интерполяция, `ToString(format)` чисел | 🟡 | 🟡 | ✅ | форматтер чисел и `DefaultInterpolatedStringHandler` из .NET 8 (UTF-16 и UTF-8); культура только инвариантная, без `decimal`/`Half`/`Int128` |
+| `string.Format`, интерполяция, `ToString(format)` чисел | 🟡 | 🟡 | ✅ | форматтер чисел и `DefaultInterpolatedStringHandler` из .NET 8 (UTF-16 и UTF-8); культура только инвариантная; `Half` печатается как `float`; `Int128`/`UInt128` (.NET 10) без интерфейсов generic math и без разбора из UTF-8 |
 | `System.Enum` | 🟡 | 🟡 | ✅ | `ToString` (`G`/`D`/`X`/`F`, `[Flags]`), `GetName(s)`, `GetValues`, `Parse` по именам, `IsDefined` — из метаданных образа, как в стоке (step252); `GetValues(Type)` — `object[]`, перечисление внутри обобщённого типа — числом |
 | `DateTime` / `TimeSpan` | 🟡 | 🟡 | ✅ | порт BCL (step212): `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly`, все стандартные и пользовательские форматы, инвариантная культура; `TimeZoneInfo` без базы поясов: `Local` — фиксированный сдвиг из `TZ` (step216), иначе UTC; летнего времени нет. Часы — нет. В ядре источник не подключён, `Now` = начало эпохи (`IsRealClock` = false). В приложениях с step182 идут монотонные часы от HPET: интервалы верны, дата нет (эпоха + аптайм). Настоящую дату отдаёт только hosted-ярус |
 | `Array.Copy` с перекрытием (семантика memmove) | ✅ | ✅ | ✅ | |
@@ -183,7 +183,7 @@ DOOM1.WAD, свои картриджи `.nes` и PowerShell для самой Sh
 | `Math` / `MathF`: тригонометрия, exp/log, `Pow`, гиперболические, `Cbrt`, `FusedMultiplyAdd` | ✅ | ✅ | 🟡 | в AOT — SharpLibm, правильно округлено (проверено на худших случаях CORE-MATH против MPFR, float — на всех 2³² входах); hosted — libm форка, ~1e-9 |
 | `Vector128<T>` (SSE) | ✅ | ✅ | ✅ | `Vector256` объявлен, но не ускорен |
 | Интринсики x86 (`Sse2`…`Sse42`, `Pclmulqdq`, `Aes`, `Popcnt`, …) | 🟡 | ✅ | ✅ | релиз 0.1: классы CoreLib 8; «оптимистичные» наборы включаются по CPUID при старте (`g_cpuFeatures`), AVX/AVX2 ILC держит выключенными, AVX-512 нет. Ядро: только SSE2 — своего `g_cpuFeatures` оно не экспортирует |
-| `System.IO.Hashing` (CRC32/64, xxHash) | — | 🟡 | ✅ | релиз 0.1: BCL 8 с векторным путём (PCLMULQDQ); вырезаны члены с `UInt128` |
+| `System.IO.Hashing` (CRC32/64, xxHash) | — | 🟡 | ✅ | релиз 0.1: BCL 8 с векторным путём (PCLMULQDQ); члены с `UInt128` есть |
 | `System.Formats.Tar` | — | 🟡 | ✅ | релиз 0.1: BCL 8, чтение и запись архивов, `TarFile` через ФС; проверено против GNU tar; права Unix и ссылки не сохраняются (FAT) |
 | Разбор XML | ✅ | 🟡 | ✅ | TurboXml в std обоих ярусов: SAX над спанами, без аллокаций; ядро читает им манифесты приложений. В приложениях — `System.Xml.XmlReader` из BCL (step231, `Xml.props`): без DTD, валидации и асинхронных методов; `XmlWriter`, `XmlDocument`/`XDocument` нет |
 | System.Text.Json: reader/writer, `JsonDocument`, `JsonNode`, `JsonSerializer` | ⏳ | 🟡 | ✅ | релиз 0.1: STJ (.NET 10) целиком, с `System.Text.Encodings.Web` и `System.IO.Pipelines`, строкой в csproj. `JsonSerializer` — через генератор источников (`JsonSerializerContext`), без контекста — только примитивы; перечисления — числами (имён нет) |

@@ -1,4 +1,6 @@
-﻿namespace Lua.IO;
+﻿using System.Runtime.InteropServices;
+
+namespace Lua.IO;
 
 /// <param name="baseDirectory">Directory that relative paths are resolved against.</param>
 /// <param name="stringMode">
@@ -121,12 +123,19 @@ public sealed class FileSystem(string? baseDirectory, LuaStringMode stringMode) 
     public ValueTask Remove(string path, CancellationToken cancellationToken)
     {
         path = GetFullPath(path);
-        if (!File.Exists(path))
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+        else if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: false);
+        }
+        else
         {
             throw new FileNotFoundException("No such file or directory", path);
         }
 
-        File.Delete(path);
         return default;
     }
 
@@ -134,26 +143,23 @@ public sealed class FileSystem(string? baseDirectory, LuaStringMode stringMode) 
 
     public string DirectorySeparator => directorySeparator;
 
-    // SharpOS cut: Path.GetTempFileName() — this OS has no temporary directory convention
-    // (no TEMP/TMP, no Path.GetTempPath), so os.tmpname and io.tmpfile raise an error.
-    static string TempFileName()
-    {
-        throw new NotSupportedException("no temporary directory on this system");
-    }
-
     public string GetTempFileName()
     {
-        return TempFileName();
+        return Path.GetTempFileName();
     }
+
+    internal static FileStream CreateTemporaryFile() =>
+        new(
+            Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            4096,
+            FileOptions.DeleteOnClose
+        );
 
     public ValueTask<ILuaStream> OpenTempFileStream(CancellationToken cancellationToken)
     {
-        return new(
-            new LuaStream(
-                LuaFileOpenMode.WriteUpdate,
-                File.Open(TempFileName(), FileMode.Open, FileAccess.ReadWrite),
-                stringMode
-            )
-        );
+        return new(new LuaStream(LuaFileOpenMode.WriteUpdate, CreateTemporaryFile(), stringMode));
     }
 }

@@ -1,8 +1,10 @@
 # Okojo — vendored cut
 
 **Upstream:** https://github.com/akeit0/okojo
-**Snapshot:** commit `478ec2d34df6f880e6e8fb2439419cb82c677c19` (2026-09-21,
-"chore(release): bump JavaScript packages to 0.2.0-preview.2")
+**Snapshot:** commit `f4173296ba41df36a15cdd0d90e01ecead66b120` (2026-11-19,
+"Merge pull request #43 from akeit0/codex/v7-runtime-integration";
+`0.2.0-preview.2-33-gf417329`). First taken at `478ec2d` (0.2.0-preview.2) —
+see "Updates".
 **License:** MIT (see [LICENSE](LICENSE)) — © 2026 Akito Inoue.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) is upstream's and kept as is:
 the design draws on V8 (BSD-3-Clause, no code), and the atom string index
@@ -72,3 +74,19 @@ All behind the `SHARPOS` define (`#if SHARPOS` / `#if !SHARPOS`) or marked
 Everything else Okojo needed was added to std rather than cut from Okojo
 (step212: dates, `Uri`, `Task` continuations, `RandomNumberGenerator`, text
 elements, normalization and more — `done/step212.md`).
+
+## Updates
+
+- **`478ec2d` → `f417329`** (33 commits, 82 files in the six projects; mostly
+  VM, array, string and RegExp speed, and fixes: signed zero in integer `*`,
+  `slice` with species and inherited elements, iterator records, `super`,
+  class field and default-parameter environments). Applied as upstream's diff
+  per project (`git diff 478ec2d f417329 --relative=src/<Project>`). One
+  conflict, `Objects/JsObject.cs`: two of upstream's hunks touch the lines of
+  our `LazyHostMethodProvider` cut (no static interface members) — taken by
+  hand, the cut kept. New file `Bytecode/JsArrayLiteral.cs` (the csproj
+  globs pick it up). No new cuts. What std gained for it:
+  `System.Int128`/`UInt128` (`NumberPrecisionFormatting` rounds `toFixed`
+  through `UInt128`), `Math.BigMul(ulong, ulong)`, and overlap-safe
+  `Span<T>.CopyTo` (its digit shift copies a span onto itself one place to the
+  right).

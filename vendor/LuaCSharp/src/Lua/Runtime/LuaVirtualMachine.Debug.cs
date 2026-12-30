@@ -5,6 +5,43 @@ namespace Lua.Runtime;
 
 public static partial class LuaVirtualMachine
 {
+    // Reserve the highest encoding in the six-bit opcode field for debugger checkpoints.
+    internal const OpCode DebuggerBreakOpCode = (OpCode)63;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool ExecuteDebuggerCheckpoint(VirtualMachineExecutionContext context, LuaDebugCode code)
+    {
+        var debugger = Volatile.Read(ref context.GlobalState.Debugger);
+        if (debugger == null || code.Identity != debugger.Identity)
+            return false;
+        var pc = context.Pc;
+        var lines = code.Prototype.LineInfo;
+        var line = lines.IsEmpty ? 0 : lines[pc];
+        var isLineEntry =
+            pc == 0
+            || context.LastDebugPc < 0
+            || pc <= context.LastDebugPc
+            || (!lines.IsEmpty && lines[context.LastDebugPc] != line);
+        context.LastDebugPc = pc;
+        var task = debugger.CheckpointAsync(
+            context.State,
+            code,
+            pc,
+            line,
+            isLineEntry,
+            context.CancellationToken
+        );
+        if (task.IsCompleted)
+        {
+            task.GetAwaiter().GetResult();
+            return false;
+        }
+        context.Task = task;
+        context.PostOperation = PostOperationType.Debugger;
+        context.Pc--;
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     static bool ExecutePerInstructionHook(VirtualMachineExecutionContext context)
     {
@@ -37,9 +74,11 @@ public static partial class LuaVirtualMachine
 
                 var stack = context.State.Stack;
                 var top = stack.Count;
-                stack.Push("count");
-                stack.Push(LuaValue.Nil);
+                stack.PushRange("count", LuaValue.Nil);
                 context.State.IsInHook = true;
+                var isLuaHook = context.State.IsLuaDebugHook;
+                if (isLuaHook)
+                    context.State.NonYieldableCallCount++;
                 try
                 {
                     var frame = context.State.CreateCallStackFrame(hook, 2, top, pc);
@@ -54,6 +93,8 @@ public static partial class LuaVirtualMachine
                 }
                 finally
                 {
+                    if (isLuaHook)
+                        context.State.NonYieldableCallCount--;
                     // An aborted hook must not suppress hooks when this state is reused.
                     // Frame creation can also fail before the callback is invoked.
                     context.State.IsInHook = false;
@@ -66,14 +107,14 @@ public static partial class LuaVirtualMachine
             if (context.State.IsLineHookEnabled)
             {
                 var sourcePositions = prototype.LineInfo;
-                var line = sourcePositions[pc];
+                var line = sourcePositions.IsEmpty ? 0 : sourcePositions[pc];
 
                 if (
                     countHookIsDone
                     || pc == 0
                     || context.State.LastPc < 0
                     || pc <= context.State.LastPc
-                    || sourcePositions[context.State.LastPc] != line
+                    || (!sourcePositions.IsEmpty && sourcePositions[context.State.LastPc] != line)
                 )
                 {
                     if (countHookIsDone)
@@ -84,9 +125,11 @@ public static partial class LuaVirtualMachine
                     var hook = context.State.Hook!;
                     var stack = context.State.Stack;
                     var top = stack.Count;
-                    stack.Push("line");
-                    stack.Push(line);
+                    stack.PushRange("line", line);
                     context.State.IsInHook = true;
+                    var isLuaHook = context.State.IsLuaDebugHook;
+                    if (isLuaHook)
+                        context.State.NonYieldableCallCount++;
                     try
                     {
                         var frame = context.State.CreateCallStackFrame(hook, 2, top, pc);
@@ -101,6 +144,8 @@ public static partial class LuaVirtualMachine
                     }
                     finally
                     {
+                        if (isLuaHook)
+                            context.State.NonYieldableCallCount--;
                         context.State.IsInHook = false;
                     }
 
@@ -148,88 +193,111 @@ public static partial class LuaVirtualMachine
     )
     {
         var argCount = context.ArgumentCount;
-        var hook = context.State.Hook!;
         var stack = context.State.Stack;
+        {
+            ref readonly var frame = ref context.State.GetCurrentFrame();
+            if (frame.Function is LuaClosure closure)
+                stack.PopUntil(frame.Base + closure.Proto.MaxStackSize);
+        }
         if (context.State.IsCallHookEnabled)
         {
-            var top = stack.Count;
-            stack.Push(isTailCall ? "tail call" : "call");
-
-            stack.Push(LuaValue.Nil);
-            context.State.IsInHook = true;
-            var framePushed = false;
-            try
-            {
-                var frame = context.State.CreateCallStackFrame(hook, 2, top, 0);
-                context.State.PushCallStackFrame(frame);
-                framePushed = true;
-                LuaFunctionExecutionContext funcContext = new()
-                {
-                    State = context.State,
-                    ArgumentCount = stack.Count - frame.Base,
-                    ReturnFrameBase = frame.ReturnBase,
-                };
-                await hook.Func(funcContext, cancellationToken);
-            }
-            finally
-            {
-                context.State.IsInHook = false;
-                // A failed push leaves the caller's frame on top; do not pop it.
-                if (framePushed)
-                {
-                    context.State.PopCallStackFrameWithStackPop();
-                }
-            }
+            await ExecuteCallOrReturnHook(
+                context.State,
+                isTailCall ? "tail call" : "call",
+                0,
+                cancellationToken
+            );
         }
 
         context.State.ThrowIfCancellationRequested(cancellationToken);
 
         {
-            var frame = context.State.GetCurrentFrame();
-            var task = frame.Function.Func(
-                new()
-                {
-                    State = context.State,
-                    ArgumentCount = argCount,
-                    ReturnFrameBase = frame.ReturnBase,
-                },
-                cancellationToken
-            );
+            var task = context
+                .State.GetCurrentFrame()
+                .Function.Func(
+                    new()
+                    {
+                        State = context.State,
+                        ArgumentCount = argCount,
+                        ReturnFrameBase = context.ReturnFrameBase,
+                    },
+                    cancellationToken
+                );
             var r = await task;
-            if (isTailCall || !context.State.IsReturnHookEnabled)
+            if (
+                isTailCall
+                || context.State.GetCurrentFrame().Function is LuaClosure
+                || !context.State.IsReturnHookEnabled
+            )
             {
                 return r;
             }
 
             context.State.ThrowIfCancellationRequested(cancellationToken);
-            var top = stack.Count;
-            stack.Push("return");
-            stack.Push(LuaValue.Nil);
-            context.State.IsInHook = true;
-            var framePushed = false;
-            try
-            {
-                frame = context.State.CreateCallStackFrame(hook, 2, top, 0);
-                context.State.PushCallStackFrame(frame);
-                framePushed = true;
-                LuaFunctionExecutionContext funcContext = new()
-                {
-                    State = context.State,
-                    ArgumentCount = stack.Count - frame.Base,
-                    ReturnFrameBase = frame.ReturnBase,
-                };
-                await hook.Func(funcContext, cancellationToken);
-            }
-            finally
-            {
-                context.State.IsInHook = false;
-                if (framePushed)
-                {
-                    context.State.PopCallStackFrameWithStackPop();
-                }
-            }
-
+            await ExecuteCallOrReturnHook(context.State, "return", 0, cancellationToken);
             return r;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool ExecuteReturnHook(VirtualMachineExecutionContext context)
+    {
+        // Return hooks inspect the callee before its registers are reclaimed.
+        context.PostOperation = PostOperationType.Return;
+        var task = ExecuteCallOrReturnHook(
+            context.State,
+            "return",
+            context.Pc,
+            context.CancellationToken
+        );
+        if (!task.IsCompleted)
+        {
+            context.Task = task;
+            return true;
+        }
+        task.GetAwaiter().GetResult();
+        context.PostOperation = PostOperationType.None;
+        return false;
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> ExecuteCallOrReturnHook(
+        LuaState state,
+        string eventName,
+        int pc,
+        CancellationToken cancellationToken
+    )
+    {
+        var hook = state.Hook!;
+        var stack = state.Stack;
+        var top = stack.Count;
+        stack.PushRange(eventName, LuaValue.Nil);
+        state.IsInHook = true;
+        var isLuaHook = state.IsLuaDebugHook;
+        if (isLuaHook)
+            state.NonYieldableCallCount++;
+        var framePushed = false;
+        try
+        {
+            var frame = state.CreateCallStackFrame(hook, 2, top, pc);
+            state.PushCallStackFrame(frame);
+            framePushed = true;
+            LuaFunctionExecutionContext context = new()
+            {
+                State = state,
+                ArgumentCount = stack.Count - frame.Base,
+                ReturnFrameBase = frame.ReturnBase,
+            };
+            await hook.Func(context, cancellationToken);
+        }
+        finally
+        {
+            if (isLuaHook)
+                state.NonYieldableCallCount--;
+            state.IsInHook = false;
+            if (framePushed)
+                state.PopCallStackFrameWithStackPop();
+        }
+        return 0;
     }
 }

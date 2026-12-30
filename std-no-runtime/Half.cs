@@ -17,7 +17,6 @@
 //   - ToString/TryFormat print the value as float: Number.FormatFloat<Half>
 //     (shortest round-trip for Half) is not ported; 0.1 as Half prints
 //     "0.099975586", not "0.1".
-//   - Int128/UInt128 conversions: std has no Int128.
 //   - float.X / double.X bit-layout constants: local constants (below).
 
 using System.Buffers.Binary;
@@ -914,13 +913,13 @@ namespace System
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="Int128"/>.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to a 128-bit signed integer.</returns>
-        // SharpOS cut: public static explicit operator Int128(Half value) => (Int128)(double)(value);
+        public static explicit operator Int128(Half value) => (Int128)(double)(value);
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="Int128"/>, throwing an overflow exception for any values that fall outside the representable range.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to a 128-bit signed integer.</returns>
         /// <exception cref="OverflowException"><paramref name="value" /> is not representable by <see cref="Int128" />.</exception>
-        // SharpOS cut: public static explicit operator checked Int128(Half value) => checked((Int128)(double)(value));
+        public static explicit operator checked Int128(Half value) => checked((Int128)(double)(value));
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="IntPtr" /> value.</summary>
         /// <param name="value">The value to convert.</param>
@@ -988,15 +987,15 @@ namespace System
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="UInt128"/>.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to a 128-bit unsigned integer.</returns>
-        // SharpOS cut: [CLSCompliant(false)]
-        // SharpOS cut: public static explicit operator UInt128(Half value) => (UInt128)(double)(value);
+        [CLSCompliant(false)]
+        public static explicit operator UInt128(Half value) => (UInt128)(double)(value);
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="UInt128"/>, throwing an overflow exception for any values that fall outside the representable range.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to a 128-bit unsigned integer.</returns>
         /// <exception cref="OverflowException"><paramref name="value" /> is not representable by <see cref="UInt128" />.</exception>
-        // SharpOS cut: [CLSCompliant(false)]
-        // SharpOS cut: public static explicit operator checked UInt128(Half value) => checked((UInt128)(double)(value));
+        [CLSCompliant(false)]
+        public static explicit operator checked UInt128(Half value) => checked((UInt128)(double)(value));
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="UIntPtr" /> value.</summary>
         /// <param name="value">The value to convert.</param>

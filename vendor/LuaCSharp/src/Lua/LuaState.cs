@@ -123,11 +123,31 @@ public class LuaState : IDisposable
         return new(2);
     }
 
+    internal ValueTask<int> ResumeWrappedAsync(
+        LuaFunctionExecutionContext context,
+        CancellationToken cancellationToken
+    ) =>
+        coroutine != null
+            ? coroutine.ResumeAsyncCore(
+                context.State.Stack,
+                context.ArgumentCount,
+                context.ReturnFrameBase,
+                context.State,
+                cancellationToken,
+                includeStatus: false
+            )
+            : ResumeAsync(context, cancellationToken);
+
+    internal CancellationToken GetCancellationOrigin(CancellationToken token) =>
+        coroutine == null ? token : coroutine.GetCancellationOrigin(token);
+
     public ValueTask<int> YieldAsync(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken = default
     )
     {
+        if (NonYieldableCallCount != 0)
+            throw new LuaRuntimeException(this, "attempt to yield across a C-call boundary");
         if (coroutine is not null)
         {
             return coroutine.YieldAsyncCore(
@@ -144,6 +164,8 @@ public class LuaState : IDisposable
 
     public ValueTask<int> YieldAsync(LuaStack stack, CancellationToken cancellationToken = default)
     {
+        if (NonYieldableCallCount != 0)
+            throw new LuaRuntimeException(this, "attempt to yield across a C-call boundary");
         if (coroutine is not null)
         {
             return coroutine.YieldAsyncCore(stack, stack.Count, 0, null, cancellationToken);
@@ -158,10 +180,18 @@ public class LuaState : IDisposable
         internal readonly LuaStack Stack = new();
         internal FastStackCore<CallStackFrame> CallStack;
 
+        // Debugger frame ids, indexed by call depth. Allocated on first use so ordinary execution
+        // pays nothing for them; a slot is cleared whenever a new frame occupies its depth.
+        internal int[]? FrameVersions;
+
         void Clear()
         {
             Stack.Clear();
             CallStack.Clear();
+            if (FrameVersions != null)
+            {
+                Array.Clear(FrameVersions, 0, FrameVersions.Length);
+            }
         }
 
         static LinkedPool<ThreadCoreData> pool;
@@ -187,6 +217,7 @@ public class LuaState : IDisposable
     }
 
     FastListCore<UpValue> openUpValues;
+    WeakReference<LuaState>? suspendedReference;
     internal int CallCount;
     internal LuaGlobalState GlobalState { get; }
     ThreadCoreData? CoreData;
@@ -199,8 +230,22 @@ public class LuaState : IDisposable
     internal int LastPc;
 
     internal ILuaTracebackBuildable? CurrentException;
+    internal int ErrorHandlerIndex;
+    internal int NonYieldableCallCount;
     internal readonly ReversedStack<CallStackFrame> ExceptionTrace = new();
-    internal LuaFunction? LastCallerFunction;
+
+    internal Prototype? LastCallerPrototype;
+
+    // Only native tail calls need to reconstruct a discarded caller. Line hooks can change LastPc.
+    internal (Prototype? Prototype, int Pc, bool IsTailCall) LastNativeTailCaller;
+
+    internal (Prototype? Prototype, int Pc, bool IsTailCall) GetNativeTailCaller()
+    {
+        var frames = GetCallStackFrames();
+        return !frames.IsEmpty && frames[^1].IsTailCall && frames[^1].Function is not LuaClosure
+            ? LastNativeTailCaller
+            : default;
+    }
 
     internal ref FastListCore<UpValue> OpenUpValues => ref openUpValues;
     public bool IsRunning => CallStackFrameCount != 0;
@@ -209,6 +254,7 @@ public class LuaState : IDisposable
     internal bool IsLuaDebugHook;
     internal byte HookMask;
 
+    /// <summary>The entry function, or null for non-coroutines and completed coroutines.</summary>
     public LuaFunction? CoroutineFunction => coroutine?.Function;
     public bool CanResume => GetStatus() == LuaThreadStatus.Suspended;
     public LuaStack Stack => CoreData!.Stack;
@@ -271,6 +317,44 @@ public class LuaState : IDisposable
         return ref CoreData!.CallStack.PeekRef();
     }
 
+    internal int GetDebugFrameId(int id)
+    {
+        var depth = CoreData!.CallStack.Count - 1;
+        var versions = GetOrCreateFrameVersions(depth);
+        if (versions[depth] == 0)
+            versions[depth] = id;
+        return versions[depth];
+    }
+
+    /// <summary>Debugger frame id of the innermost frame, or 0 when it has none yet.</summary>
+    internal int CurrentFrameVersion
+    {
+        get
+        {
+            var returned = CoreData;
+            if (returned?.FrameVersions is not { } versions)
+                return 0;
+            var depth = returned.CallStack.Count - 1;
+            return (uint)depth < (uint)versions.Length ? versions[depth] : 0;
+        }
+    }
+
+    int[] GetOrCreateFrameVersions(int depth)
+    {
+        var versions = CoreData!.FrameVersions;
+        if (versions == null)
+        {
+            versions = CoreData.FrameVersions = new int[Math.Max(depth + 8, 16)];
+        }
+        else if ((uint)depth >= (uint)versions.Length)
+        {
+            Array.Resize(ref versions, Math.Max(depth + 8, versions.Length * 2));
+            CoreData.FrameVersions = versions;
+        }
+
+        return versions;
+    }
+
     public ReadOnlySpan<LuaValue> GetStackValues()
     {
         return CoreData == null ? default : CoreData!.Stack.AsSpan();
@@ -281,6 +365,7 @@ public class LuaState : IDisposable
         return CoreData == null ? default : CoreData!.CallStack.AsSpan();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal CallStackFrame CreateCallStackFrame(
         LuaFunction function,
         int argumentCount,
@@ -289,7 +374,7 @@ public class LuaState : IDisposable
     )
     {
         var state = this;
-        var varArgumentCount = function.GetVariableArgumentCount(argumentCount);
+        var varArgumentCount = function.GetArgumentAdjustment(argumentCount);
         if (varArgumentCount != 0)
         {
             if (varArgumentCount < 0)
@@ -306,6 +391,8 @@ public class LuaState : IDisposable
                     varArgumentCount
                 );
             }
+
+            argumentCount -= varArgumentCount;
         }
 
         CallStackFrame frame = new()
@@ -337,6 +424,10 @@ public class LuaState : IDisposable
         CurrentException?.BuildOrGet();
         CurrentException = null;
         callStack.Push(frame);
+        if (CoreData.FrameVersions is { } versions && callStack.Count <= versions.Length)
+        {
+            versions[callStack.Count - 1] = 0;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -357,6 +448,11 @@ public class LuaState : IDisposable
             CurrentException = null;
         }
         callStack.PeekRef() = frame;
+        if (CoreData.FrameVersions is { } versions && callStack.Count <= versions.Length)
+        {
+            // A tail call is a new frame even though it keeps the depth.
+            versions[callStack.Count - 1] = 0;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -368,6 +464,7 @@ public class LuaState : IDisposable
         if (CurrentException != null)
         {
             ExceptionTrace.Push(popFrame);
+            CompleteExceptionTrace(callStack.Count);
         }
 
         coreData.Stack.PopUntil(popFrame.ReturnBase);
@@ -382,6 +479,7 @@ public class LuaState : IDisposable
         if (CurrentException != null)
         {
             ExceptionTrace.Push(popFrame);
+            CompleteExceptionTrace(callStack.Count);
         }
 
         {
@@ -398,6 +496,7 @@ public class LuaState : IDisposable
         if (CurrentException != null)
         {
             ExceptionTrace.Push(popFrame);
+            CompleteExceptionTrace(callStack.Count);
         }
     }
 
@@ -409,9 +508,22 @@ public class LuaState : IDisposable
         if (CurrentException != null)
         {
             ExceptionTrace.Push(callStack.AsSpan()[top..]);
+            CompleteExceptionTrace(top);
         }
 
         callStack.PopUntil(top);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void CompleteExceptionTrace(int remainingFrameCount)
+    {
+        // Nested calls must keep collecting frames until the outermost call unwinds.
+        if (remainingFrameCount != 0)
+            return;
+
+        CurrentException!.BuildOrGet();
+        CurrentException = null;
+        ExceptionTrace.Clear();
     }
 
     public LuaTable GetCurrentEnvironment()
@@ -420,18 +532,17 @@ public class LuaState : IDisposable
         for (int i = callStack.Length - 1; i >= 0; i--)
         {
             var function = callStack[i].Function;
-            if (function is not LuaClosure closure || closure.Proto.UpValues.Length == 0)
+            if (function is not LuaClosure closure)
             {
                 continue;
             }
 
-            if (closure.Proto.UpValues[0].Name != "_ENV")
+            var descriptions = closure.Proto.UpValues;
+            for (var index = 0; index < descriptions.Length; index++)
             {
-                continue;
+                if (descriptions[index].Name == "_ENV")
+                    return closure.UpValues[index].GetValue().Read<LuaTable>();
             }
-
-            var upValue = closure.UpValues[0];
-            return upValue.GetValue().Read<LuaTable>();
         }
 
         return Environment;
@@ -524,12 +635,50 @@ public class LuaState : IDisposable
         return RunAsync(function, argumentCount, Stack.Count - argumentCount, cancellationToken);
     }
 
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<int> RunAsync(
+    public ValueTask<int> RunAsync(
         LuaFunction function,
         int argumentCount,
         int returnBase,
         CancellationToken cancellationToken = default
+    )
+    {
+        if (ErrorHandlerIndex == 0)
+            return RunCoreAsync(function, argumentCount, returnBase, cancellationToken);
+        return RunProtectedAsync(this, function, argumentCount, returnBase, cancellationToken);
+
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        static async ValueTask<int> RunProtectedAsync(
+            LuaState state,
+            LuaFunction function,
+            int argumentCount,
+            int returnBase,
+            CancellationToken cancellationToken
+        )
+        {
+            var previousHandler = state.ErrorHandlerIndex;
+            state.ErrorHandlerIndex = 0;
+            try
+            {
+                return await state.RunCoreAsync(
+                    function,
+                    argumentCount,
+                    returnBase,
+                    cancellationToken
+                );
+            }
+            finally
+            {
+                state.ErrorHandlerIndex = previousHandler;
+            }
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    internal async ValueTask<int> RunCoreAsync(
+        LuaFunction function,
+        int argumentCount,
+        int returnBase,
+        CancellationToken cancellationToken
     )
     {
         if (function == null)
@@ -537,50 +686,23 @@ public class LuaState : IDisposable
             throw new ArgumentNullException(nameof(function));
         }
 
-        this.ThrowIfCancellationRequested(cancellationToken);
         var state = this;
-        var varArgumentCount = function.GetVariableArgumentCount(argumentCount);
-        if (varArgumentCount != 0)
-        {
-            if (varArgumentCount < 0)
-            {
-                state.Stack.SetTop(state.Stack.Count - varArgumentCount);
-                varArgumentCount = 0;
-            }
-            else
-            {
-                LuaVirtualMachine.PrepareVariableArgument(
-                    state.Stack,
-                    argumentCount,
-                    varArgumentCount
-                );
-            }
-
-            argumentCount -= varArgumentCount;
-        }
-
-        CallStackFrame frame = new()
-        {
-            Base = state.Stack.Count - argumentCount,
-            VariableArgumentCount = varArgumentCount,
-            Function = function,
-            ReturnBase = returnBase,
-        };
-        if (state.IsInHook)
-        {
-            frame.Flags |= CallStackFrameFlags.InHook;
-        }
-
-        state.PushCallStackFrame(frame);
-        LuaFunctionExecutionContext context = new()
-        {
-            State = state,
-            ArgumentCount = argumentCount,
-            ReturnFrameBase = returnBase,
-        };
         var callStackTop = state.CallStackFrameCount;
+        var previousCallerPrototype = state.LastCallerPrototype;
+        var previousPc = state.LastPc;
+        var entered = EnterExecution();
         try
         {
+            state.ThrowIfCancellationRequested(cancellationToken);
+            var frame = state.CreateCallStackFrame(function, argumentCount, returnBase, 0);
+            argumentCount = state.Stack.Count - frame.Base;
+            state.PushCallStackFrame(frame);
+            LuaFunctionExecutionContext context = new()
+            {
+                State = state,
+                ArgumentCount = argumentCount,
+                ReturnFrameBase = returnBase,
+            };
             if (CallOrReturnHookMask.Value != 0 && !IsInHook)
             {
                 return await LuaVirtualMachine.ExecuteCallHook(context, cancellationToken);
@@ -588,10 +710,101 @@ public class LuaState : IDisposable
 
             return await function.Func(context, cancellationToken);
         }
+        catch (Exception exception)
+            when (ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+        {
+            var handled = await HandleErrorAsync(exception, cancellationToken);
+            Stack.PopUntil(returnBase);
+            throw handled;
+        }
+        catch
+        {
+            Stack.PopUntil(returnBase);
+            throw;
+        }
         finally
         {
-            PopCallStackFrameUntil(callStackTop - 1);
+            PopCallStackFrameUntil(callStackTop);
+            LastCallerPrototype = previousCallerPrototype;
+            LastPc = previousPc;
+            ExitExecution(entered);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool EnterExecution()
+    {
+        // Nested host re-entry (Lua calling C# that calls Lua again) must not count: only the
+        // outermost entry owns the 0 -> 1 transition that later reports global quiescence.
+        // A compare-exchange keeps that decision atomic across coroutine resumes and host calls.
+        return Interlocked.CompareExchange(ref GlobalState.ActiveExecutions, 1, 0) == 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ExitExecution(bool entered)
+    {
+        if (!entered)
+            return;
+        if (Interlocked.Decrement(ref GlobalState.ActiveExecutions) == 0)
+            Volatile.Read(ref GlobalState.Debugger)?.ExecutionQuiesced();
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    internal async ValueTask<Exception> HandleErrorAsync(
+        Exception exception,
+        CancellationToken cancellationToken
+    )
+    {
+        if (ErrorHandlerIndex == 0 || exception is OperationCanceledException)
+            return exception;
+
+        // Consume this protected call's handler before entering it. Nested protected
+        // calls can install their own handler without handling the same error twice.
+        var handlerIndex = ErrorHandlerIndex - 1;
+        var handler = Stack.Get(handlerIndex);
+        ErrorHandlerIndex = 0;
+        LuaValue error;
+        if (exception is LuaRuntimeException luaException)
+        {
+            error =
+                luaException.InnerException is { } inner ? Platform.GetErrorMessage(inner)
+                : luaException.ErrorObject.Type == LuaValueType.String
+                    ? luaException.MinimalMessage(Platform)
+                : luaException.ErrorObject;
+            luaException.Forget();
+        }
+        else
+            error = Platform.GetErrorMessage(exception);
+
+        if (handler.Type != LuaValueType.Function)
+        {
+            Stack.Get(handlerIndex) = "error in error handling";
+            return exception;
+        }
+
+        var top = Stack.Count;
+        NonYieldableCallCount++;
+        try
+        {
+            Stack.PushRange(handler, error);
+            var count = await LuaVirtualMachine.Call(this, top, top, cancellationToken);
+            error = count > 0 ? Stack.Get(top) : LuaValue.Nil;
+        }
+        catch (Exception handlerException)
+        {
+            if (handlerException is OperationCanceledException)
+                return handlerException;
+            if (handlerException is LuaRuntimeException luaHandlerException)
+                luaHandlerException.Forget();
+            error = "error in error handling";
+        }
+        finally
+        {
+            NonYieldableCallCount--;
+            Stack.PopUntil(top);
+        }
+        Stack.Get(handlerIndex) = error;
+        return exception;
     }
 
     /// <summary>
@@ -683,7 +896,7 @@ public class LuaState : IDisposable
                     throw new Exception("attempt to load a binary chunk (mode is 't')");
                 }
 
-                return new(this, Parser.Undump(chunk, chunkName), environment);
+                return new(this, Parser.Undump(chunk, chunkName, Platform.StringMode), environment);
             }
         }
 
@@ -722,10 +935,12 @@ public class LuaState : IDisposable
 
     internal UpValue GetOrAddUpValue(int registerIndex)
     {
-        foreach (var upValue in openUpValues.AsSpan())
+        foreach (ref var upValue in openUpValues.AsSpan())
         {
             if (upValue.RegisterIndex == registerIndex)
             {
+                if (upValue.IsClosed)
+                    upValue = UpValue.Open(this, registerIndex);
                 return upValue;
             }
         }
@@ -750,6 +965,35 @@ public class LuaState : IDisposable
         }
     }
 
+    internal void SuspendUpValues()
+    {
+        if (openUpValues.Length == 0)
+            return;
+
+        var reference = suspendedReference ??= new(this);
+        foreach (var upValue in openUpValues.AsSpan())
+            upValue.Suspend(reference);
+    }
+
+    internal void ResumeUpValues()
+    {
+        for (var i = 0; i < openUpValues.Length; i++)
+        {
+            if (!openUpValues[i].Resume(this))
+                openUpValues.RemoveAtSwapBack(i--);
+        }
+    }
+
+    internal ref LuaValue GetLocalReference(int registerIndex)
+    {
+        foreach (var upValue in openUpValues.AsSpan())
+        {
+            if (upValue.RegisterIndex == registerIndex && !upValue.IsClosed)
+                return ref upValue.GetValueRef();
+        }
+        return ref Stack.Get(registerIndex);
+    }
+
     public void Dispose()
     {
         if (CoreData == null)
@@ -761,5 +1005,7 @@ public class LuaState : IDisposable
 
         CoreData.Release();
         CoreData = null!;
+        if (Volatile.Read(ref GlobalState.ActiveExecutions) == 0)
+            Volatile.Read(ref GlobalState.Debugger)?.ThreadDisposed(this);
     }
 }

@@ -26,7 +26,7 @@ public sealed partial class JsRealm
         HandleRuntimeThrowConstAssignError, // ThrowConstAssignError = 0
         HandleIntrinsicGeneratorGetResumeMode, // GeneratorGetResumeMode = 1
         HandleIntrinsicGeneratorClearResumeState, // GeneratorClearResumeState = 2
-        HandleRuntimeForOfFastPathLength, // ForOfFastPathLength = 4
+        HandleRuntimeForOfIteratorNext,
         HandleRuntimeDeleteKeyedProperty, // DeleteKeyedProperty = 6
         HandleRuntimeDefineClassMethod, // DefineClassMethod = 11
         HandleRuntimeCallSuperConstructor, // CallSuperConstructor = 15
@@ -71,7 +71,7 @@ public sealed partial class JsRealm
         HandleRuntimeSetFunctionPrivateBrandMappingExact, // SetFunctionPrivateBrandMappingExact = 54
         HandleRuntimeCreateRestParameterFromArrayLike, // CreateRestParameterFromArrayLike = 55
         HandleRuntimeAsyncIteratorClose, // AsyncIteratorClose = 56
-        HandleRuntimeCreateArrayDestructureIterator, // CreateArrayDestructureIterator = 57
+        HandleRuntimeCreateSyncIteratorRecord, // CreateSyncIteratorRecord = 57
         HandleRuntimeDestructureIteratorStepValue, // DestructureIteratorStepValue = 58
         HandleRuntimeDestructureIteratorClose, // DestructureIteratorClose = 59
         HandleRuntimeDestructureIteratorCloseBestEffort, // DestructureIteratorCloseBestEffort = 60
@@ -95,6 +95,10 @@ public sealed partial class JsRealm
         HandleRuntimeMaterializeSpreadArgument, // MaterializeSpreadArgument = 78
         HandleRuntimeGetCurrentModuleNamespace, // GetCurrentModuleNamespace = 79
         HandleRuntimeDeleteGlobalBinding, // appended: portable global delete
+        HandleRuntimeSetClassInstanceInitializer,
+        HandleRuntimeLoadClassInstanceInitializer,
+        HandleRuntimeConcatStringAffixes,
+        HandleRuntimeDestructureIteratorSkip,
     ];
 
     private static readonly IntrinsicHandler?[] SIntrinsicHandlers =
@@ -448,13 +452,7 @@ public sealed partial class JsRealm
     private void CreateRestParameterForFrame(int frameFp, int startIndex, ref JsValue acc)
     {
         var args = GetFrameArgumentsSpan(frameFp);
-        var actualCount = args.Length;
-        var from = Math.Max(0, Math.Min(startIndex, actualCount));
-        var arr = CreateArrayObject();
-        uint outIndex = 0;
-        for (var i = from; i < actualCount; i++)
-            arr.SetElement(outIndex++, args[i]);
-        acc = arr;
+        acc = CreateArrayObject(args[Math.Clamp(startIndex, 0, args.Length)..]);
     }
 
     private static long GetArrayLikeLengthLong(JsRealm realm, JsObject obj)
@@ -490,7 +488,7 @@ public sealed partial class JsRealm
         var arr = CreateArrayObject();
         uint outIndex = 0;
         for (var i = (uint)from; i < (uint)actualCount; i++)
-            arr.SetElement(
+            arr.InitializeLiteralElement(
                 outIndex++,
                 obj.TryGetElement(i, out var value) ? value : JsValue.Undefined
             );
@@ -601,7 +599,8 @@ public sealed partial class JsRealm
         JsValue newTarget,
         int callerPc,
         CallFrameFlag flags,
-        bool isConstruct
+        bool isConstruct,
+        bool reuseArgumentWindow
     )
     {
         Debug.Assert(fn is not JsBytecodeFunction);
@@ -623,8 +622,22 @@ public sealed partial class JsRealm
                     : bound.InvokeBoundFromStack(this, argOffset, argCount, callerPc);
             case JsProxyFunction proxy:
                 return isConstruct
-                    ? proxy.ConstructProxyFromStack(this, argOffset, argCount, newTarget, callerPc)
-                    : proxy.InvokeProxyFromStack(this, thisValue, argOffset, argCount, callerPc);
+                    ? proxy.ConstructProxyFromStack(
+                        this,
+                        argOffset,
+                        argCount,
+                        newTarget,
+                        callerPc,
+                        reuseArgumentWindow
+                    )
+                    : proxy.InvokeProxyFromStack(
+                        this,
+                        thisValue,
+                        argOffset,
+                        argCount,
+                        callerPc,
+                        reuseArgumentWindow
+                    );
             default:
                 var args = Stack.AsSpan(argOffset, argCount);
                 return isConstruct
@@ -646,7 +659,8 @@ public sealed partial class JsRealm
         JsValue thisValue,
         int argOffset,
         int argCount,
-        int callerPc
+        int callerPc,
+        bool reuseArgumentWindow
     )
     {
         if (!ReferenceEquals(fn.Realm, this) && fn is not JsProxyFunction)
@@ -674,7 +688,8 @@ public sealed partial class JsRealm
                 argOffset,
                 argCount,
                 JsValue.Undefined,
-                callerPc
+                callerPc,
+                reuseArgumentWindow: reuseArgumentWindow
             )
             : DispatchNonBytecodeFromStack(
                 fn,
@@ -684,7 +699,8 @@ public sealed partial class JsRealm
                 JsValue.Undefined,
                 callerPc,
                 CallFrameFlag.None,
-                false
+                false,
+                reuseArgumentWindow
             );
     }
 
@@ -694,7 +710,8 @@ public sealed partial class JsRealm
         in PreparedConstruct prepared,
         int argOffset,
         int argCount,
-        int callerPc
+        int callerPc,
+        bool reuseArgumentWindow
     )
     {
         if (!ReferenceEquals(fn.Realm, this) && fn is not JsProxyFunction)
@@ -712,7 +729,8 @@ public sealed partial class JsRealm
                 prepared.NewTarget,
                 callerPc,
                 CallFrameKind.ConstructFrame,
-                prepared.Flags
+                prepared.Flags,
+                reuseArgumentWindow
             )
             : DispatchNonBytecodeFromStack(
                 fn,
@@ -722,7 +740,8 @@ public sealed partial class JsRealm
                 prepared.NewTarget,
                 callerPc,
                 prepared.Flags,
-                true
+                true,
+                reuseArgumentWindow
             );
 
         return CompleteConstructResult(result, prepared.ThisValue, prepared.Flags);
@@ -904,7 +923,8 @@ public sealed partial class JsRealm
         JsValue newTarget,
         int callerPc,
         CallFrameKind frameKind = CallFrameKind.FunctionFrame,
-        CallFrameFlag flags = CallFrameFlag.None
+        CallFrameFlag flags = CallFrameFlag.None,
+        bool reuseArgumentWindow = false
     )
     {
         thisValue = PrepareBytecodeThisValue(
@@ -930,7 +950,7 @@ public sealed partial class JsRealm
         var newFp = StackTop;
         var fullStack = Stack.AsSpan();
         var registerWindowSize = Math.Max(func.Script.RegisterCount, argCount);
-        if (argOffset + argCount == StackTop)
+        if (reuseArgumentWindow && argOffset + argCount == StackTop)
             newFp = argOffset;
         if (newFp + HeaderSize + registerWindowSize > fullStack.Length)
             throw new StackOverflowException();
@@ -1523,6 +1543,20 @@ public sealed partial class JsRealm
         {
             thisValue =
                 receiverReg < 0 ? JsValue.Undefined : Unsafe.Add(ref registers, receiverReg);
+            var isCall = ReferenceEquals(callee, Intrinsics.FunctionPrototypeCall);
+            if (
+                (isCall || ReferenceEquals(callee, Intrinsics.FunctionPrototypeApply))
+                && TryForwardFunctionPrototypeInvocation(
+                    thisValue,
+                    argOffset,
+                    argCount,
+                    isCall,
+                    callerPc,
+                    ref currentFunc,
+                    ref acc
+                )
+            )
+                return true;
         }
         else
         {
@@ -1612,6 +1646,70 @@ public sealed partial class JsRealm
         return true;
     }
 
+    private bool TryForwardFunctionPrototypeInvocation(
+        JsValue receiver,
+        int argOffset,
+        int argCount,
+        bool isCall,
+        int callerPc,
+        ref JsBytecodeFunction currentFunc,
+        ref JsValue acc
+    )
+    {
+        if (
+            !receiver.TryGetObject(out var obj)
+            || obj
+                is not JsBytecodeFunction
+                {
+                    Kind: JsBytecodeFunctionKind.Normal,
+                    IsClassConstructor: false
+                } target
+            || !ReferenceEquals(target.Realm, this)
+            || Agent.ExecutionCheckPolicy.HasChecks
+        )
+            return false;
+
+        var thisValue = argCount == 0 ? JsValue.Undefined : Stack[argOffset];
+        if (isCall)
+        {
+            if (argCount > 0)
+            {
+                argOffset++;
+                argCount--;
+            }
+        }
+        else if (argCount < 2 || Stack[argOffset + 1].IsNullOrUndefined)
+        {
+            argCount = 0;
+        }
+        else
+        {
+            if (
+                !Stack[argOffset + 1].TryGetObject(out var list)
+                || list is not JsArgumentsObject arguments
+                || !arguments.TryGetPackedValues(out var packed)
+            )
+                return false;
+
+            argOffset = StackTop + HeaderSize;
+            argCount = packed.Length;
+            if (Math.Max(target.Script.RegisterCount, argCount) > Stack.Length - argOffset)
+                return false;
+            packed.CopyTo(Stack.AsSpan(argOffset));
+        }
+
+        return TryDispatchVmDirectBytecodeInvocation(
+            target,
+            thisValue,
+            argOffset,
+            argCount,
+            false,
+            callerPc,
+            ref currentFunc,
+            ref acc
+        );
+    }
+
     private bool TryDispatchVmDirectBytecodeInvocation(
         JsBytecodeFunction targetBytecode,
         JsValue thisValue,
@@ -1673,10 +1771,25 @@ public sealed partial class JsRealm
     )
     {
         var finalArgOffset = frameFp + HeaderSize;
-        if (bytecodeArgOffset != finalArgOffset)
-            fullStack
-                .Slice(bytecodeArgOffset, bytecodeArgCount)
-                .CopyTo(fullStack[finalArgOffset..]);
+        if (bytecodeArgCount != 0 && bytecodeArgOffset != finalArgOffset)
+        {
+            if (bytecodeArgCount == 1)
+                JsValue.CopyValueTo(ref fullStack[finalArgOffset], in fullStack[bytecodeArgOffset]);
+            else if (bytecodeArgCount == 2)
+            {
+                // Save the first value before either write so tail-call windows can overlap.
+                var first = fullStack[bytecodeArgOffset];
+                JsValue.CopyValueTo(
+                    ref fullStack[finalArgOffset + 1],
+                    in fullStack[bytecodeArgOffset + 1]
+                );
+                JsValue.CopyValueTo(ref fullStack[finalArgOffset], in first);
+            }
+            else
+                fullStack
+                    .Slice(bytecodeArgOffset, bytecodeArgCount)
+                    .CopyTo(fullStack[finalArgOffset..]);
+        }
         if (clearUnusedRegisters)
             JsValue.FillUndefined(
                 fullStack.Slice(
@@ -1991,23 +2104,6 @@ public sealed partial class JsRealm
         return CompleteConstructResult(result, prepared.ThisValue, prepared.Flags);
     }
 
-    internal JsArray CreateArrayFromArgumentWindow(ReadOnlySpan<JsValue> args)
-    {
-        var argArray = CreateArrayObject();
-        for (uint i = 0; i < (uint)args.Length; i++)
-            argArray.SetElement(i, args[(int)i]);
-        return argArray;
-    }
-
-    internal JsArray CreateArrayFromArgumentWindow(int argOffset, int argCount)
-    {
-        var argArray = CreateArrayObject();
-        var args = Stack.AsSpan(argOffset, argCount);
-        for (uint i = 0; i < (uint)argCount; i++)
-            argArray.SetElement(i, args[(int)i]);
-        return argArray;
-    }
-
     internal ReadOnlySpan<JsValue> StackAsSpan(int argOffset, int argCount)
     {
         return Stack.AsSpan(argOffset, argCount);
@@ -2033,7 +2129,14 @@ public sealed partial class JsRealm
         var argOffset = CopyArrayLikeArgumentsToStackTop(argumentsList, out var argCount);
         try
         {
-            return DispatchCallFromStack(fn, thisValue, argOffset, argCount, callerPc);
+            return DispatchCallFromStack(
+                fn,
+                thisValue,
+                argOffset,
+                argCount,
+                callerPc,
+                reuseArgumentWindow: true
+            );
         }
         finally
         {
@@ -2053,7 +2156,14 @@ public sealed partial class JsRealm
         try
         {
             var prepared = PrepareConstructInvocation(fn, newTarget);
-            return DispatchConstructFromStack(fn, prepared, argOffset, argCount, callerPc);
+            return DispatchConstructFromStack(
+                fn,
+                prepared,
+                argOffset,
+                argCount,
+                callerPc,
+                reuseArgumentWindow: true
+            );
         }
         finally
         {
@@ -2270,29 +2380,7 @@ public sealed partial class JsRealm
                 CallFrameFlag.IsConstructorCall | CallFrameFlag.IsDerivedConstructorCall
             );
 
-        if (callee is JsHostFunction { ConstructsOwnThis: true })
-            return new(JsValue.Undefined, newTarget, CallFrameFlag.IsConstructorCall);
-
-        var intrinsics = callee.Realm.Intrinsics;
-        if (ReferenceEquals(callee, intrinsics.ArrayBufferConstructor))
-            return new(JsValue.Undefined, newTarget, CallFrameFlag.IsConstructorCall);
-
-        if (ReferenceEquals(callee, intrinsics.DataViewConstructor))
-            return new(JsValue.Undefined, newTarget, CallFrameFlag.IsConstructorCall);
-
-        if (ReferenceEquals(callee, intrinsics.SharedArrayBufferConstructor))
-            return new(JsValue.Undefined, newTarget, CallFrameFlag.IsConstructorCall);
-
-        if (ReferenceEquals(callee, intrinsics.PromiseConstructor))
-            return new(JsValue.Undefined, newTarget, CallFrameFlag.IsConstructorCall);
-
-        if (
-            ReferenceEquals(callee, intrinsics.TypedArrayConstructor)
-            || (
-                callee is JsHostFunction hostFunction
-                && Array.IndexOf(intrinsics.TypedArrayConstructors, hostFunction) >= 0
-            )
-        )
+        if (callee.ConstructsOwnThis)
             return new(JsValue.Undefined, newTarget, CallFrameFlag.IsConstructorCall);
 
         return new(
@@ -2339,6 +2427,21 @@ public sealed partial class JsRealm
 
     private JsPlainObject CreateConstructReceiver(JsValue newTarget, JsFunction fallbackCtor)
     {
+        // Common `new F()`: ordinary bytecode constructor from this realm with an own data
+        // prototype object. Instances share a per-constructor transition root that learns
+        // their final slot count, so construction allocates storage once.
+        if (
+            fallbackCtor is JsBytecodeFunction
+            && newTarget.TryGetObject(out var directTarget)
+            && ReferenceEquals(directTarget, fallbackCtor)
+            && ReferenceEquals(fallbackCtor.Realm, this)
+            && fallbackCtor.TryGetOwnPrototypeObjectFast(out var fastPrototype)
+        )
+        {
+            var root = fallbackCtor.GetOrCreateConstructRootShape();
+            return JsPlainObject.CreateWithSlots(root, fastPrototype, root.ExpectedSlotCount);
+        }
+
         JsObject? receiverPrototype = Intrinsics.ObjectPrototype;
         var resolved = false;
         if (
@@ -2493,17 +2596,15 @@ public sealed partial class JsRealm
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static JsValue Mul(JsValue a, int b)
+    private static JsValue MultiplyInt32(int left, int right)
     {
-        if (a.IsInt32)
-        {
-            var res = (long)a.Int32Value * b;
-            var intRes = (int)res;
-            if (intRes == res)
-                return JsValue.FromInt32(intRes);
-        }
+        var product = (long)left * right;
+        if (product == 0 && (left | right) < 0)
+            return JsValue.FromFloat64(-0.0);
 
-        return new(a.NumberValue * b);
+        return product is >= int.MinValue and <= int.MaxValue
+            ? JsValue.FromInt32((int)product)
+            : JsValue.FromFloat64(product);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2532,20 +2633,6 @@ public sealed partial class JsRealm
         }
 
         return new(a.NumberValue - b.NumberValue);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static JsValue Mul(JsValue a, JsValue b)
-    {
-        if (a.IsInt32 && b.IsInt32)
-        {
-            var res = (long)a.Int32Value * b.Int32Value;
-            var intRes = (int)res;
-            if (intRes == res)
-                return JsValue.FromInt32(intRes);
-        }
-
-        return new(a.NumberValue * b.NumberValue);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2691,6 +2778,20 @@ public sealed partial class JsRealm
                 "Cannot mix BigInt and other types, use explicit conversions"
             );
         return new(realm.ToNumberSlowPath(leftPrim) + imm);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private JsValue UpdateLocalSlowPath(ref JsValue slot, int delta, bool returnOld)
+    {
+        var oldValue = slot;
+        this.acc = oldValue;
+        if (!oldValue.IsNumeric)
+            oldValue = this.ToNumericSlowPath(oldValue);
+        var updated = oldValue.IsBigInt
+            ? IncrementBigIntSlowPath(oldValue, delta)
+            : JsValue.FromFloat64(oldValue.NumberValue + delta);
+        slot = updated;
+        return returnOld ? oldValue : updated;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3077,6 +3178,28 @@ public sealed partial class JsRealm
         JsValue rhs
     )
     {
+        // Doubles such as 0xffffffff miss the Int32 fast path; convert finite numbers
+        // directly. (long) truncation then wrap matches ToInt32 for |x| < 2^63.
+        if (
+            lhs.IsNumber
+            && rhs.IsNumber
+            && TryNumberToInt32Bits(lhs, out var fastLeft)
+            && TryNumberToInt32Bits(rhs, out var fastRight)
+        )
+        {
+            var fastShift = (int)fastRight & 0x1F;
+            return op switch
+            {
+                JsOpCode.BitwiseAnd => JsValue.FromInt32((int)(fastLeft & fastRight)),
+                JsOpCode.BitwiseOr => JsValue.FromInt32((int)(fastLeft | fastRight)),
+                JsOpCode.BitwiseXor => JsValue.FromInt32((int)(fastLeft ^ fastRight)),
+                JsOpCode.ShiftLeft => JsValue.FromInt32((int)fastLeft << fastShift),
+                JsOpCode.ShiftRight => JsValue.FromInt32((int)fastLeft >> fastShift),
+                JsOpCode.ShiftRightLogical => ShiftRightLogicalResult(fastLeft, fastShift),
+                _ => throw new NotImplementedException($"Bitwise opcode {op} not implemented."),
+            };
+        }
+
         var leftNumeric = realm.ToNumericSlowPath(lhs);
         var rightNumeric = realm.ToNumericSlowPath(rhs);
         if (leftNumeric.IsBigInt || rightNumeric.IsBigInt)
@@ -3126,6 +3249,27 @@ public sealed partial class JsRealm
             var result = left >> shiftAmount;
             return result <= int.MaxValue ? JsValue.FromInt32((int)result) : new((double)result);
         }
+    }
+
+    /// <summary>ToUint32 bits of a Number when |value| &lt; 2^63; false for NaN/Infinity/huge.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryNumberToInt32Bits(in JsValue value, out uint bits)
+    {
+        if (value.IsInt32)
+        {
+            bits = (uint)value.Int32Value;
+            return true;
+        }
+
+        var number = value.FastNumberValue;
+        if (Math.Abs(number) < 9.2233720368547758E+18)
+        {
+            bits = (uint)(long)number;
+            return true;
+        }
+
+        bits = 0;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3178,62 +3322,47 @@ public sealed partial class JsRealm
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool InstanceOfSlowPath(JsRealm realm, in JsValue candidate, in JsValue ctor)
+    internal static bool InstanceOfOperator(JsRealm realm, in JsValue candidate, JsValue ctor)
     {
-        if (!ctor.TryGetObject(out var ctorObj))
-            ThrowTypeError(
-                "INSTANCEOF_RHS_NOT_CALLABLE",
-                "Right-hand side of 'instanceof' is not callable"
-            );
-
-        if (
-            ctorObj.TryGetPropertyAtom(realm, IdSymbolHasInstance, out var hasInstanceMethod, out _)
-            && !hasInstanceMethod.IsUndefined
-            && !hasInstanceMethod.IsNull
-        )
+        while (true)
         {
-            JsFunction? hasInstanceFn = null;
-            if (
-                hasInstanceMethod.TryGetObject(out var hasInstanceObj)
-                && hasInstanceObj is JsFunction okojoFn
-            )
-                hasInstanceFn = okojoFn;
-            if (hasInstanceFn is null)
+            if (!ctor.TryGetObject(out var ctorObj))
                 ThrowTypeError(
-                    "INSTANCEOF_HASINSTANCE_NOT_CALLABLE",
-                    "Symbol.hasInstance is not callable"
+                    "INSTANCEOF_RHS_NOT_CALLABLE",
+                    "Right-hand side of 'instanceof' is not callable"
                 );
 
-            var arg = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in candidate), 1);
-            var result = realm.InvokeFunction(hasInstanceFn, ctor, arg);
-            return ToBoolean(result);
+            var fn = ctorObj as JsFunction;
+            if (
+                ctorObj.TryGetPropertyAtom(realm, IdSymbolHasInstance, out var method, out _)
+                && !method.IsNullOrUndefined
+            )
+            {
+                if (!method.TryGetObject(out var methodObject) || methodObject is not JsFunction)
+                    ThrowTypeError(
+                        "INSTANCEOF_HASINSTANCE_NOT_CALLABLE",
+                        "Symbol.hasInstance is not callable"
+                    );
+                if (!ReferenceEquals(methodObject, realm.Intrinsics.FunctionPrototypeHasInstance))
+                {
+                    var arg = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in candidate), 1);
+                    return ToBoolean(realm.InvokeFunction((JsFunction)methodObject, ctor, arg));
+                }
+                if (fn is null)
+                    return false;
+            }
+            else if (fn is null)
+            {
+                ThrowTypeError(
+                    "INSTANCEOF_RHS_NOT_CALLABLE",
+                    "Right-hand side of 'instanceof' is not callable"
+                );
+            }
+
+            if (fn is not JsBoundFunction bound)
+                return Intrinsics.OrdinaryHasInstance(realm, fn, candidate);
+            ctor = JsValue.FromObject(bound.Target);
         }
-
-        if (ctorObj is not JsFunction)
-            ThrowTypeError(
-                "INSTANCEOF_RHS_NOT_CALLABLE",
-                "Right-hand side of 'instanceof' is not callable"
-            );
-
-        if (!ctorObj.TryGetPropertyAtom(realm, IdPrototype, out var prototypeValue, out _))
-            ThrowTypeError(
-                "INSTANCEOF_BAD_PROTOTYPE",
-                "Function has non-object prototype in instanceof check"
-            );
-        if (!prototypeValue.TryGetObject(out var prototypeObj))
-            ThrowTypeError(
-                "INSTANCEOF_BAD_PROTOTYPE",
-                "Function has non-object prototype in instanceof check"
-            );
-
-        if (!candidate.TryGetObject(out var candidateObj))
-            return false;
-
-        for (var current = candidateObj.Prototype; current is not null; current = current.Prototype)
-            if (ReferenceEquals(current, prototypeObj))
-                return true;
-
-        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3880,6 +4009,13 @@ public sealed partial class JsRealm
         bool strict
     )
     {
+        if (
+            key.IsInt32
+            && obj is JsArray array
+            && array.TryAppendDenseElement((uint)key.Int32Value, in value)
+        )
+            return;
+
         var normalizedKey = NormalizePropertyKey(realm, key);
         if (
             obj is JsTypedArrayObject typedArray
@@ -3962,6 +4098,8 @@ public sealed partial class JsRealm
         [MethodImpl(MethodImplOptions.NoInlining)]
         static bool ToBooleanSlowPath(JsValue v)
         {
+            if (v.IsObject)
+                return true;
             if (v.IsNullOrUndefined)
                 return false;
             if (v.IsNumber)
@@ -4036,25 +4174,12 @@ public sealed partial class JsRealm
                 && currentBytecodeFunction.IsDerivedConstructor
             )
             {
-                JsContext? derivedThisContext = null;
-                var derivedThisSlot = -1;
-                if (
-                    currentContext is not null
-                    && currentBytecodeFunction.DerivedThisContextSlot >= 0
-                    && (uint)currentBytecodeFunction.DerivedThisContextSlot
-                        < (uint)currentContext.Slots.Length
-                )
-                {
-                    derivedThisContext = currentContext;
-                    derivedThisSlot = currentBytecodeFunction.DerivedThisContextSlot;
-                }
-
                 derivedSuperCallState = new(
                     fp,
                     currentBytecodeFunction,
                     Stack[fp + OffsetExtra0],
-                    derivedThisContext,
-                    derivedThisSlot
+                    GetFunctionRootContext(CurrentCallFrame, currentBytecodeFunction),
+                    currentBytecodeFunction.DerivedThisContextSlot
                 );
             }
         }
@@ -4311,40 +4436,6 @@ public sealed partial class JsRealm
         var result = InvokeFunction(fn, iterator, ReadOnlySpan<JsValue>.Empty);
         if (!result.TryGetObject(out _))
             ThrowTypeError("ITERATOR_RESULT_NOT_OBJECT", "iterator result is not an object");
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private JsValue ForOfStepValue(in JsValue iterable)
-    {
-        if (!iterable.TryGetObject(out var iterableObj))
-            throw TypeError("FOROF_NOT_ITERABLE", "for-of value is not iterable");
-
-        if (
-            iterableObj is JsGeneratorObject generator
-            && TryGetGeneratorNextMethodObject(iterableObj, out var nextObj)
-            && ReferenceEquals(nextObj, Intrinsics.GeneratorNextFunction)
-        )
-        {
-            var value = ResumeGeneratorForOfNextStep(generator, out var done);
-            return done ? JsValue.TheHole : value;
-        }
-
-        if (!iterableObj.TryGetPropertyAtom(this, IdNext, out var nextMethod, out _))
-            throw TypeError("ITERATOR_NEXT_NOT_FUNCTION", "iterator.next is not a function");
-        if (!nextMethod.TryGetObject(out var nextFnObj) || nextFnObj is not JsFunction nextFn)
-            throw TypeError("ITERATOR_NEXT_NOT_FUNCTION", "iterator.next is not a function");
-
-        var result = InvokeFunction(nextFn, iterableObj, ReadOnlySpan<JsValue>.Empty);
-        if (!result.TryGetObject(out var resultObj))
-            throw TypeError("ITERATOR_RESULT_NOT_OBJECT", "iterator result is not an object");
-
-        _ = resultObj.TryGetPropertyAtom(this, IdDone, out var doneValue, out _);
-        if (ToBoolean(doneValue))
-            return JsValue.TheHole;
-
-        return resultObj.TryGetPropertyAtom(this, IdValue, out var valueOut, out _)
-            ? valueOut
-            : JsValue.Undefined;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4651,22 +4742,40 @@ public sealed partial class JsRealm
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal JsValue DestructureArrayStepValue(JsObject iteratorObj, out bool done)
     {
+        if (!iteratorObj.TryGetPropertyAtom(this, IdNext, out var nextMethod, out _))
+            nextMethod = JsValue.Undefined;
+        return DestructureArrayStepValue(iteratorObj, nextMethod, out done);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private JsValue DestructureArrayStepValue(
+        JsObject iteratorObj,
+        JsValue nextMethod,
+        out bool done,
+        bool readValue = true
+    )
+    {
+        if (!nextMethod.TryGetObject(out var nextFnObj) || nextFnObj is not JsFunction nextFn)
+            throw TypeError("ITERATOR_NEXT_NOT_FUNCTION", "iterator.next is not a function");
+
         if (
-            iteratorObj is JsGeneratorObject generator
-            && TryGetGeneratorNextMethodObject(iteratorObj, out var nextObj)
-            && ReferenceEquals(nextObj, Intrinsics.GeneratorNextFunction)
+            iteratorObj is JsArrayIteratorObject arrayIterator
+            && nextFn is JsHostFunction hostFunction
+            && ReferenceEquals(hostFunction.BodyField, Intrinsics.ArrayIteratorNextBody)
         )
         {
-            var value = ResumeGeneratorForOfNextStep(generator, out done);
+            var value = arrayIterator.NextValue(out done);
             return done ? JsValue.TheHole : value;
         }
 
         if (
-            !iteratorObj.TryGetPropertyAtom(this, IdNext, out var nextMethod, out _)
-            || !nextMethod.TryGetObject(out var nextFnObj)
-            || nextFnObj is not JsFunction nextFn
+            iteratorObj is JsGeneratorObject { IsAsyncGenerator: false } generator
+            && ReferenceEquals(nextFn, Intrinsics.GeneratorNextFunction)
         )
-            throw TypeError("ITERATOR_NEXT_NOT_FUNCTION", "iterator.next is not a function");
+        {
+            var value = ResumeGeneratorIteratorStep(generator, readValue, out done);
+            return done ? JsValue.TheHole : value;
+        }
 
         var result = InvokeFunction(nextFn, iteratorObj, ReadOnlySpan<JsValue>.Empty);
         if (!result.TryGetObject(out var resultObj))
@@ -4680,7 +4789,7 @@ public sealed partial class JsRealm
         }
 
         done = false;
-        return resultObj.TryGetPropertyAtom(this, IdValue, out var valueOut, out _)
+        return readValue && resultObj.TryGetPropertyAtom(this, IdValue, out var valueOut, out _)
             ? valueOut
             : JsValue.Undefined;
     }
@@ -4904,18 +5013,6 @@ public sealed partial class JsRealm
         if (thisValue.IsObject)
             return thisValue;
         return this.BoxPrimitive(thisValue);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryGetGeneratorNextMethodObject(JsObject iterator, out JsObject method)
-    {
-        method = null!;
-        if (!iterator.TryGetPropertyAtom(this, IdNext, out var nextMethod, out _))
-            return false;
-        if (!nextMethod.TryGetObject(out var methodObj))
-            return false;
-        method = methodObj;
-        return true;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -5487,6 +5584,25 @@ public sealed partial class JsRealm
         acc = JsValue.True;
     }
 
+    private static void HandleRuntimeConcatStringAffixes(
+        JsRealm realm,
+        JsScript script,
+        int opcodePc,
+        ref JsValue registers,
+        int fp,
+        int argRegStart,
+        int argCount,
+        ref JsValue acc
+    )
+    {
+        var prefix = (string)Unsafe.Add(ref registers, argRegStart).Obj!;
+        var suffix = (string)Unsafe.Add(ref registers, argRegStart + 1).Obj!;
+        var middle = acc.IsString
+            ? acc.AsJsString()
+            : realm.ToJsStringValueSlowPath(realm.ToPrimitiveDefaultHintSlowPath(acc));
+        acc = JsValue.FromString(JsString.Concat(prefix, middle, suffix));
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void HandleRuntimeNormalizePropertyKey(
         JsRealm realm,
@@ -5574,8 +5690,11 @@ public sealed partial class JsRealm
         ref JsValue acc
     )
     {
-        if (argCount != 2)
-            ThrowTypeError("SUPER_KEYED_GET_ARGC", "LoadKeyedFromSuper requires two arguments");
+        if (argCount is not (2 or 3))
+            ThrowTypeError(
+                "SUPER_KEYED_GET_ARGC",
+                "LoadKeyedFromSuper requires receiver, key, and optional base"
+            );
 
         var thisValue = Unsafe.Add(ref registers, argRegStart);
         var keyValue = Unsafe.Add(ref registers, argRegStart + 1);
@@ -5584,7 +5703,10 @@ public sealed partial class JsRealm
         if (!thisValue.TryGetObject(out var receiver))
             ThrowTypeError("SUPER_RECEIVER", "super receiver must be object");
 
-        var superBase = realm.RequireObjectSuperBaseForFrame(fp);
+        var superBase =
+            argCount == 3
+                ? RequireObjectSuperBase(Unsafe.Add(ref registers, argRegStart + 2))
+                : realm.RequireObjectSuperBaseForFrame(fp);
         if (TryResolveRuntimePropertyKey(realm, keyValue, out var index, out var atom))
         {
             if (superBase.TryGetElementWithReceiver(realm, receiver, index, out var indexedValue))
@@ -6270,7 +6392,7 @@ public sealed partial class JsRealm
         if (keyValue.IsSymbol)
         {
             var description = keyValue.AsSymbol().Description;
-            keyText = string.IsNullOrEmpty(description) ? string.Empty : $"[{description}]";
+            keyText = description is null ? string.Empty : $"[{description}]";
         }
         else if (keyValue.IsString)
         {
@@ -6842,7 +6964,8 @@ public sealed partial class JsRealm
                 thisValue,
                 spreadArgOffset,
                 spreadArgCount,
-                0
+                0,
+                reuseArgumentWindow: true
             );
         }
         finally
@@ -6897,7 +7020,8 @@ public sealed partial class JsRealm
                 prepared,
                 spreadArgOffset,
                 spreadArgCount,
-                opcodePc
+                opcodePc,
+                reuseArgumentWindow: true
             );
         }
         finally
@@ -7004,23 +7128,16 @@ public sealed partial class JsRealm
         if (!iteratorValue.TryGetObject(out var iteratorObj))
             throw TypeError("ITERATOR_RESULT_NOT_OBJECT", "iterator is not an object");
 
-        try
+        while (true)
         {
-            while (true)
-            {
-                var elementValue = DestructureArrayStepValue(iteratorObj, out var done);
-                if (done)
-                    break;
-                AppendMaterializedArgumentToStack(
-                    elementValue.IsTheHole ? JsValue.Undefined : elementValue,
-                    ref argCount
-                );
-            }
-        }
-        catch
-        {
-            BestEffortIteratorCloseOnThrow(iteratorObj);
-            throw;
+            var elementValue = DestructureArrayStepValue(iteratorObj, out var done);
+            if (done)
+                return;
+
+            AppendMaterializedArgumentToStack(
+                elementValue.IsTheHole ? JsValue.Undefined : elementValue,
+                ref argCount
+            );
         }
     }
 
@@ -7051,22 +7168,14 @@ public sealed partial class JsRealm
         if (!iteratorValue.TryGetObject(out var iteratorObj))
             throw TypeError("ITERATOR_RESULT_NOT_OBJECT", "iterator is not an object");
 
-        try
+        while (true)
         {
-            while (true)
-            {
-                var elementValue = DestructureArrayStepValue(iteratorObj, out var done);
-                if (done)
-                    return nextIndex;
+            var elementValue = DestructureArrayStepValue(iteratorObj, out var done);
+            if (done)
+                return nextIndex;
 
-                var spreadValue = elementValue.IsTheHole ? JsValue.Undefined : elementValue;
-                FreshArrayOperations.DefineElement(target, nextIndex++, spreadValue);
-            }
-        }
-        catch
-        {
-            BestEffortIteratorCloseOnThrow(iteratorObj);
-            throw;
+            var spreadValue = elementValue.IsTheHole ? JsValue.Undefined : elementValue;
+            FreshArrayOperations.DefineElement(target, nextIndex++, spreadValue);
         }
     }
 
@@ -7082,18 +7191,24 @@ public sealed partial class JsRealm
         ref JsValue acc
     )
     {
-        if (argCount != 3)
-            ThrowTypeError("SUPER_SET_ARGC", "SuperSet requires three arguments");
+        if (argCount is not (3 or 4))
+            ThrowTypeError(
+                "SUPER_SET_ARGC",
+                "SuperSet requires receiver, key, value, and optional base"
+            );
 
         var thisValue = Unsafe.Add(ref registers, argRegStart);
         var keyValue = Unsafe.Add(ref registers, argRegStart + 1);
-        var value = Unsafe.Add(ref registers, argRegStart + 2);
+        var value = Unsafe.Add(ref registers, argRegStart + argCount - 1);
         if (thisValue.IsTheHole)
             ThrowSuperNotCalled();
         if (!thisValue.TryGetObject(out var receiver))
             ThrowTypeError("SUPER_RECEIVER", "super receiver must be object");
 
-        var superBase = realm.RequireObjectSuperBaseForFrame(fp);
+        var superBase =
+            argCount == 4
+                ? RequireObjectSuperBase(Unsafe.Add(ref registers, argRegStart + 2))
+                : realm.RequireObjectSuperBaseForFrame(fp);
         var succeeded = TryResolveRuntimePropertyKey(realm, keyValue, out var index, out var atom)
             ? superBase.SetElementWithReceiver(realm, receiver, index, value)
             : superBase.SetPropertyAtomWithReceiver(realm, receiver, atom, value, out _);
@@ -7317,11 +7432,25 @@ public sealed partial class JsRealm
             return;
 
         ref readonly var frame = ref GetCallFrameAt(framePointer);
-        var context = frame.Context;
+        var context = GetFunctionRootContext(frame, function);
         if (context is null || (uint)slot >= (uint)context.Slots.Length)
             return;
 
         context.Slots[slot] = thisValue;
+    }
+
+    private static JsContext? GetFunctionRootContext(
+        in CallFrame frame,
+        JsBytecodeFunction function
+    )
+    {
+        var context = frame.Context;
+        var parent = function.BoundParentContext;
+        if (ReferenceEquals(context, parent))
+            return null;
+        while (context is not null && !ReferenceEquals(context.Parent, parent))
+            context = context.Parent;
+        return context;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -7331,14 +7460,19 @@ public sealed partial class JsRealm
         if (callFrame.Function is not JsBytecodeFunction bytecodeFunction)
             throw TypeError("SUPER_BASE", "super base is not available");
 
-        var superBaseSlot = bytecodeFunction.SuperBaseContextSlot;
-        if (superBaseSlot >= 0)
+        var homeObjectSlot = bytecodeFunction.SuperBaseContextSlot;
+        if (homeObjectSlot >= 0)
         {
-            var context = callFrame.Context;
-            if (context is null || (uint)superBaseSlot >= (uint)context.Slots.Length)
-                ThrowTypeError("SUPER_BASE", "super base is not available");
+            var context = GetFunctionRootContext(callFrame, bytecodeFunction);
+            if (
+                context is null
+                || (uint)homeObjectSlot >= (uint)context.Slots.Length
+                || !context.Slots[homeObjectSlot].TryGetObject(out var homeObject)
+            )
+                throw TypeError("SUPER_BASE", "super base is not available");
 
-            return context.Slots[superBaseSlot];
+            var prototype = homeObject.GetPrototypeOf(this);
+            return prototype is null ? JsValue.Null : JsValue.FromObject(prototype);
         }
 
         if (bytecodeFunction.IsClassConstructor)
@@ -7378,9 +7512,12 @@ public sealed partial class JsRealm
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private JsObject RequireObjectSuperBaseForFrame(int framePointer)
+    private JsObject RequireObjectSuperBaseForFrame(int framePointer) =>
+        RequireObjectSuperBase(ResolveSuperBaseValueForFrame(framePointer));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static JsObject RequireObjectSuperBase(in JsValue superBaseValue)
     {
-        var superBaseValue = ResolveSuperBaseValueForFrame(framePointer);
         if (!superBaseValue.TryGetObject(out var superBaseObject))
             ThrowTypeError("SUPER_BASE", "super base is not available");
 
@@ -7509,6 +7646,14 @@ public sealed partial class JsRealm
 
         var values = new List<PausedLocalValue>(localInfos.Count + 8);
         var seenRegisters = new HashSet<int>();
+        var contextCount = 0;
+        var parentContext = bytecodeFunction.BoundParentContext;
+        for (
+            var context = callFrame.Context;
+            context is not null && context != parentContext;
+            context = context.Parent
+        )
+            contextCount++;
         for (var i = 0; i < localInfos.Count; i++)
         {
             var local = localInfos[i];
@@ -7517,7 +7662,7 @@ public sealed partial class JsRealm
                     local.Name,
                     local.StorageKind,
                     local.StorageIndex,
-                    ReadPausedLocalValue(fullStack, callFrame, framePointer, local),
+                    ReadPausedLocalValue(fullStack, callFrame, framePointer, local, contextCount),
                     local.StartPc,
                     local.EndPc,
                     local.Flags
@@ -7572,13 +7717,20 @@ public sealed partial class JsRealm
         Span<JsValue> fullStack,
         in CallFrame callFrame,
         int framePointer,
-        JsLocalDebugInfo local
+        JsLocalDebugInfo local,
+        int contextCount
     )
     {
         if (local.StorageKind == JsLocalDebugStorageKind.ContextSlot)
         {
-            var context = callFrame.Context;
-            if (context is null)
+            if (
+                local.ContextLevel >= contextCount
+                || !TryResolveContextChain(
+                    callFrame.Context,
+                    contextCount - 1 - local.ContextLevel,
+                    out var context
+                )
+            )
                 return JsValue.Undefined;
             if ((uint)local.StorageIndex >= (uint)context.Slots.Length)
                 return JsValue.Undefined;

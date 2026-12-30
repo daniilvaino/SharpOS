@@ -1,11 +1,11 @@
 ﻿using System.Buffers;
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Lua.Internal;
+using Lua.IO;
 using Lua.Runtime;
 
 namespace Lua.CodeAnalysis.Compilation;
@@ -77,6 +77,7 @@ unsafe struct Header
             || PointerSize is not (4 or 8)
             || InstructionSize != 4
             || NumberSize != 8
+            || Endianness > 1
         )
         {
             goto ErrIncompatible;
@@ -96,8 +97,14 @@ unsafe struct Header
     }
 }
 
-unsafe ref struct DumpState(IBufferWriter<byte> writer, bool reversedEndian)
+unsafe ref struct DumpState(
+    IBufferWriter<byte> writer,
+    bool reversedEndian,
+    LuaStringMode stringMode
+)
 {
+    readonly Encoding encoding =
+        stringMode == LuaStringMode.Bytes ? LuaByteEncoding.Instance : Encoding.UTF8;
     public readonly IBufferWriter<byte> Writer = writer;
     Span<byte> unWritten;
 
@@ -142,8 +149,8 @@ unsafe ref struct DumpState(IBufferWriter<byte> writer, bool reversedEndian)
         WriteInt(prototype.LineDefined); // 4
         WriteInt(prototype.LastLineDefined); // 4
         WriteByte((byte)prototype.ParameterCount); // 1
-        WriteByte((byte)prototype.MaxStackSize); // 1
         WriteByte((byte)(prototype.HasVariableArguments ? 1 : 0)); // 1
+        WriteByte((byte)prototype.MaxStackSize); // 1
         WriteIntSpanWithLength(MemoryMarshal.Cast<Instruction, int>(prototype.Code)); // 4
         WriteConstants(prototype.Constants); // 4
         WritePrototypes(prototype.ChildPrototypes); // 4
@@ -215,12 +222,8 @@ unsafe ref struct DumpState(IBufferWriter<byte> writer, bool reversedEndian)
 
     void WriteString(string v)
     {
-        var bytes = Encoding.UTF8.GetBytes(v);
-        var len = bytes.Length;
-        if (bytes.Length != 0)
-        {
-            len++;
-        }
+        var bytes = encoding.GetBytes(v);
+        var len = bytes.Length + 1;
 
         if (sizeof(IntPtr) == 8)
         {
@@ -231,11 +234,8 @@ unsafe ref struct DumpState(IBufferWriter<byte> writer, bool reversedEndian)
             WriteInt(len);
         }
 
-        if (len != 0)
-        {
-            Write(bytes);
-            WriteByte(0);
-        }
+        Write(bytes);
+        WriteByte(0);
     }
 
     void WriteConstants(ReadOnlySpan<LuaValue> constants)
@@ -243,20 +243,29 @@ unsafe ref struct DumpState(IBufferWriter<byte> writer, bool reversedEndian)
         WriteInt(constants.Length);
         foreach (var c in constants)
         {
-            WriteByte((byte)c.Type);
+            // Lua bytecode tags differ from LuaValueType for strings.
             switch (c.Type)
             {
                 case LuaValueType.Nil:
+                    WriteByte(0);
                     break;
                 case LuaValueType.Boolean:
+                    WriteByte(1);
                     WriteBool(c.UnsafeReadDouble() != 0);
                     break;
                 case LuaValueType.Number:
+                    WriteByte(3);
                     WriteDouble(c.UnsafeReadDouble());
                     break;
                 case LuaValueType.String:
+                    WriteByte(4);
                     WriteString(c.UnsafeRead<string>());
                     break;
+                default:
+                    throw new ArgumentException(
+                        "Unsupported bytecode constant type",
+                        nameof(constants)
+                    );
             }
         }
     }
@@ -295,14 +304,18 @@ unsafe ref struct DumpState(IBufferWriter<byte> writer, bool reversedEndian)
 unsafe ref struct UndumpState(
     ReadOnlySpan<byte> span,
     ReadOnlySpan<char> name,
-    StringInternPool internPool
+    StringInternPool internPool,
+    LuaStringMode stringMode
 )
 {
+    readonly Encoding encoding =
+        stringMode == LuaStringMode.Bytes ? LuaByteEncoding.Instance : Encoding.UTF8;
     public ReadOnlySpan<byte> Unread = span;
     bool otherEndian;
     int pointerSize;
     readonly ReadOnlySpan<char> name = name;
 
+    [DoesNotReturn]
     void Throw(string why)
     {
         throw new LuaUndumpException($"{name.ToString()}: {why} precompiled chunk");
@@ -341,16 +354,10 @@ unsafe ref struct UndumpState(
 
     bool ReadBool()
     {
-        if (0 < Unread.Length)
-        {
-            var b = Unread[0];
-            Unread = Unread[1..];
-            return b != 0;
-        }
-
-        ThrowTooShort();
-
-        return false;
+        var value = ReadByte();
+        if (value > 1)
+            Throw("invalid boolean in");
+        return value != 0;
     }
 
     int ReadInt()
@@ -365,6 +372,16 @@ unsafe ref struct UndumpState(
         }
 
         return i;
+    }
+
+    // Check serialized lengths against the available input before allocating.
+    // Dividing avoids overflow when a corrupt count is close to int.MaxValue.
+    int ReadCount(int minimumElementSize)
+    {
+        var count = ReadInt();
+        if ((uint)count > (uint)(Unread.Length / minimumElementSize))
+            Throw("invalid length in");
+        return count;
     }
 
     long ReadLong()
@@ -397,41 +414,42 @@ unsafe ref struct UndumpState(
         h.Validate(name);
         otherEndian = BitConverter.IsLittleEndian ^ (h.Endianness == 1);
         pointerSize = h.PointerSize;
-        return UndumpFunction();
+        return UndumpFunction(0);
     }
 
-    Prototype UndumpFunction()
+    Prototype UndumpFunction(int depth)
     {
+        if (depth >= Constants.MaxCallCount || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            Throw("excessive nesting in");
         var lineDefined = ReadInt(); // 4
         var lastLineDefined = ReadInt(); // 4
         var parameterCount = ReadByte(); // 1
+        var isVarArg = ReadBool(); // 1
         var maxStackSize = ReadByte(); // 1
-        var isVarArg = ReadByte() == 1; // 1
-        var codeLength = ReadInt();
+        var codeLength = ReadCount(sizeof(int));
         var code = new Instruction[codeLength];
         ReadInToIntSpan(MemoryMarshal.Cast<Instruction, int>(code.AsSpan())); // SharpOS cut: .AsSpan() — std needs C# 14, whose first-class spans bind an array argument to the ReadOnlySpan overload (upstream builds with LangVersion 13)
         var constants = ReadConstants();
-        var prototypes = ReadPrototypes();
+        var prototypes = ReadPrototypes(depth);
         var upValues = ReadUpValues();
 
         // Debug
-        var source = ReadString();
-        var lineInfoLength = ReadInt();
+        var source = ReadString("=?");
+        var lineInfoLength = ReadCount(sizeof(int));
+        if (lineInfoLength != 0 && lineInfoLength != codeLength)
+            Throw("invalid line info in");
         var lineInfo = new int[lineInfoLength];
         ReadInToIntSpan(lineInfo.AsSpan());
         var localVariables = ReadLocalVariables();
         var upValueCount = ReadInt();
-        Debug.Assert(
-            upValueCount == upValues.Length,
-            $"upvalue count mismatch: {upValueCount} != {upValues.Length}"
-        );
-        foreach (ref var desc in upValues.AsSpan())
+        if (upValueCount != 0 && upValueCount != upValues.Length)
+            Throw("invalid upvalue name count in");
+        for (var i = 0; i < upValueCount; i++)
         {
-            var name = ReadString();
-            desc.Name = name;
+            upValues[i].Name = ReadString();
         }
 
-        return new(
+        var prototype = new Prototype(
             source,
             lineDefined,
             lastLineDefined,
@@ -444,45 +462,53 @@ unsafe ref struct UndumpState(
             lineInfo,
             localVariables,
             upValues
-        );
+        )
+        {
+            StringMode = stringMode,
+        };
+        new BytecodeVerifier(prototype, name).Verify();
+        return prototype;
     }
 
     void ReadInToIntSpan(Span<int> toWrite)
     {
-        for (var i = 0; i < toWrite.Length; i++)
+        Read(MemoryMarshal.AsBytes(toWrite));
+        if (otherEndian)
         {
-            toWrite[i] = ReadInt();
+            foreach (ref var value in toWrite)
+                value = BinaryPrimitives.ReverseEndianness(value);
         }
     }
 
-    string ReadString()
+    string ReadString(string nullValue = "")
     {
-        var len = pointerSize == 4 ? ReadInt() : (int)ReadLong();
-        if (len == 0)
+        var serializedLength = pointerSize == 4 ? ReadInt() : ReadLong();
+        if (serializedLength == 0)
         {
-            return "";
+            return nullValue;
         }
 
-        len--;
-        var arrayPooled = ArrayPool<byte>.Shared.Rent(len);
+        if (serializedLength < 0 || serializedLength > Unread.Length)
+            Throw("invalid string length in");
+        var len = (int)serializedLength;
+        if (Unread[len - 1] != 0)
+            Throw("unterminated string in");
+        var bytes = Unread[..(len - 1)];
+        Unread = Unread[len..];
         char[]? charArrayPooled = null;
         try
         {
-            var span = arrayPooled.AsSpan(0, len);
-            Read(span);
-
-            var l = ReadByte();
-            Debug.Assert(l == 0);
+            // UTF-8 produces no more UTF-16 code units than input bytes. Decode
+            // directly from the chunk instead of copying to a second pooled array.
             var chars =
                 len <= 128
-                    ? stackalloc char[len * 2]
-                    : (charArrayPooled = ArrayPool<char>.Shared.Rent(len * 2));
-            var count = Encoding.UTF8.GetChars(span, chars);
+                    ? stackalloc char[len]
+                    : (charArrayPooled = ArrayPool<char>.Shared.Rent(len));
+            var count = encoding.GetChars(bytes, chars);
             return internPool.Intern(chars[..count]);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(arrayPooled);
             if (charArrayPooled != null)
             {
                 ArrayPool<char>.Shared.Return(charArrayPooled);
@@ -492,23 +518,26 @@ unsafe ref struct UndumpState(
 
     LuaValue[] ReadConstants()
     {
-        var count = ReadInt();
+        var count = ReadCount(1);
         var constants = new LuaValue[count];
         for (var i = 0; i < count; i++)
         {
-            var type = (LuaValueType)ReadByte();
+            var type = ReadByte();
             switch (type)
             {
-                case LuaValueType.Nil:
+                case 0:
                     break;
-                case LuaValueType.Boolean:
-                    constants[i] = ReadByte() == 1;
+                case 1:
+                    constants[i] = ReadBool();
                     break;
-                case LuaValueType.Number:
+                case 3:
                     constants[i] = ReadDouble();
                     break;
-                case LuaValueType.String:
+                case 4:
                     constants[i] = ReadString();
+                    break;
+                default:
+                    Throw("invalid constant type in");
                     break;
             }
         }
@@ -516,13 +545,15 @@ unsafe ref struct UndumpState(
         return constants;
     }
 
-    Prototype[] ReadPrototypes()
+    Prototype[] ReadPrototypes(int depth)
     {
-        var count = ReadInt();
+        // Two line numbers, three flags, seven section counts, and the source length.
+        const int fixedFunctionSize = 2 * sizeof(int) + 3 + 7 * sizeof(int);
+        var count = ReadCount(fixedFunctionSize + pointerSize);
         var prototypes = count != 0 ? new Prototype[count] : [];
         for (var i = 0; i < count; i++)
         {
-            prototypes[i] = UndumpFunction();
+            prototypes[i] = UndumpFunction(depth + 1);
         }
 
         return prototypes;
@@ -530,7 +561,7 @@ unsafe ref struct UndumpState(
 
     LocalVariable[] ReadLocalVariables()
     {
-        var count = ReadInt();
+        var count = ReadCount(pointerSize + 2 * sizeof(int));
         var localVariables = new LocalVariable[count];
         for (var i = 0; i < count; i++)
         {
@@ -550,14 +581,20 @@ unsafe ref struct UndumpState(
 
     UpValueDesc[] ReadUpValues()
     {
-        var count = ReadInt();
-        Debug.Assert(count < 100, $" too many upvalues :{count}");
+        var count = ReadCount(2);
+        if (count > Constants.MaxUpValue)
+            Throw("too many upvalues in");
         var upValues = new UpValueDesc[count];
         for (var i = 0; i < count; i++)
         {
             var isLocal = ReadBool();
             var index = ReadByte();
-            upValues[i] = new() { IsLocal = isLocal, Index = index };
+            upValues[i] = new()
+            {
+                IsLocal = isLocal,
+                Index = index,
+                Name = "",
+            };
         }
 
         return upValues;

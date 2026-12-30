@@ -1,4 +1,4 @@
-// LUA [-e CHUNK | FILE | --smoke]: Lua-CSharp on SharpOS.
+// LUA [--gc-stress N] [-e CHUNK | FILE | --smoke]: Lua-CSharp on SharpOS.
 //
 // With no arguments, a prompt. In a pipeline (an input handed over), the
 // chunk returns a function, called with each message as a Lua value — an
@@ -77,6 +77,13 @@ internal static unsafe class AppEntry
     private static int Run()
     {
         string[] args = AppHost.Arguments;
+        if (args.Length >= 2 && args[0] == "--gc-stress" && uint.TryParse(args[1], out uint every))
+        {
+            // `--gc-stress N rest...`: the rest runs with a collection before
+            // every N-th allocation, the heap walked around each (as AOTTESTS).
+            AppGC.EnableStress(every);
+            args = args[2..];
+        }
         if (args.Length == 1 && args[0] == "--clock")
         {
             // Diagnostic: the counter behind os.clock, read back to back.

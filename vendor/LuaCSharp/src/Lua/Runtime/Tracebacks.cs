@@ -24,42 +24,36 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
             return;
         }
 
-        var intFormatBuffer = (stackalloc char[15]);
-        var shortSourceBuffer = (stackalloc char[59]);
         for (var index = stackFrames.Length - level; index >= 1; index--)
         {
-            var lastFunc = stackFrames[index - 1].Function;
             var frame = stackFrames[index];
-            if (!frame.IsTailCall && lastFunc is LuaClosure closure)
+            if (!frame.IsTailCall && stackFrames[index - 1].Function is LuaClosure closure)
             {
                 var p = closure.Proto;
-                var len = LuaDebug.WriteShortSource(p.ChunkName, shortSourceBuffer);
-                list.AddRange(shortSourceBuffer[..len]);
-                list.AddRange(":");
-                if (p.LineInfo.Length <= frame.CallerInstructionIndex)
-                {
-                    list.AddRange("Trace back error");
-                }
-                else
-                {
-                    p.LineInfo[frame.CallerInstructionIndex]
-                        .TryFormat(
-                            intFormatBuffer,
-                            out var charsWritten,
-                            provider: CultureInfo.InvariantCulture
-                        );
-                    list.AddRange(intFormatBuffer[..charsWritten]);
-                }
-
-                list.AddRange(": ");
+                if ((uint)frame.CallerInstructionIndex >= (uint)p.LineInfo.Length)
+                    return;
+                WritePosition(ref list, p, frame.CallerInstructionIndex);
                 return;
             }
         }
     }
 
-    internal void WriteLastLuaTrace(ref PooledList<char> list, int level = 1)
+    internal static void WritePosition(ref PooledList<char> list, Prototype prototype, int pc)
     {
-        WriteLastLuaTrace(StackFrames, ref list, level);
+        var intFormatBuffer = (stackalloc char[15]);
+        var shortSourceBuffer = (stackalloc char[59]);
+        var len = LuaDebug.WriteShortSource(prototype.ChunkName, shortSourceBuffer);
+        list.AddRange(shortSourceBuffer[..len]);
+        list.AddRange(":");
+        prototype
+            .LineInfo[pc]
+            .TryFormat(
+                intFormatBuffer,
+                out var charsWritten,
+                provider: CultureInfo.InvariantCulture
+            );
+        list.AddRange(intFormatBuffer[..charsWritten]);
+        list.AddRange(": ");
     }
 
     public int LastLine
@@ -80,7 +74,6 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
                         || p.LineInfo.Length <= frame.CallerInstructionIndex
                     )
                     {
-                        Console.WriteLine($"Trace back error");
                         return default;
                     }
 
@@ -98,7 +91,7 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
         {
             var stackFrames = StackFrames;
 
-            for (var index = 1; index <= stackFrames.Length; index++)
+            for (var index = 1; index < stackFrames.Length; index++)
             {
                 var lastFunc = stackFrames[index - 1].Function;
                 var frame = stackFrames[index];
@@ -110,7 +103,6 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
                         || p.LineInfo.Length <= frame.CallerInstructionIndex
                     )
                     {
-                        Console.WriteLine($"Trace back error");
                         return default;
                     }
 
@@ -155,13 +147,14 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
         LuaGlobalState globalState,
         ReadOnlySpan<CallStackFrame> stackFrames,
         LuaValue message,
-        int skipCount = 0
+        int skipCount = 0,
+        bool abbreviate = false
     )
     {
         using var list = new PooledList<char>(64);
         if (message.Type is not LuaValueType.Nil)
         {
-            list.AddRange(message.ToString());
+            list.AddRange(message.ToLuaString(globalState.Platform.NumberFormat));
             list.AddRange("\n");
         }
 
@@ -169,8 +162,28 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
         var intFormatBuffer = (stackalloc char[15]);
         var shortSourceBuffer = (stackalloc char[59]);
 
-        for (var index = stackFrames.Length - 1; index >= 0; index--)
+        const int firstPartSize = 12;
+        const int lastPartSize = 10;
+        var firstIndex = stackFrames.Length - 1;
+        var abbreviationIndex = -1;
+        if (abbreviate)
         {
+            if (firstIndex >= 0 && stackFrames[firstIndex].Function is LuaClosure)
+                firstIndex--;
+            // Lua 5.2's marker is at level 11, followed by the oldest 11 frames.
+            if (firstIndex > firstPartSize + lastPartSize)
+                abbreviationIndex = firstIndex - firstPartSize + 1;
+            firstIndex -= Math.Max(skipCount, 0);
+            skipCount = 0;
+        }
+
+        for (var index = firstIndex; index >= 0; index--)
+        {
+            if (index == abbreviationIndex)
+            {
+                list.AddRange("\t...\n");
+                index = lastPartSize;
+            }
             var lastFunc = stackFrames[index].Function;
             if (lastFunc is not null and not LuaClosure)
             {
@@ -201,19 +214,18 @@ public class Traceback(LuaState state, ReadOnlySpan<CallStackFrame> stackFrames)
                 list.AddRange("\t");
                 var len = LuaDebug.WriteShortSource(p.ChunkName, shortSourceBuffer);
                 list.AddRange(shortSourceBuffer[..len]);
-                list.AddRange(":");
-                if (p.LineInfo.Length <= frame.CallerInstructionIndex)
+                var line =
+                    (uint)frame.CallerInstructionIndex < (uint)p.LineInfo.Length
+                        ? p.LineInfo[frame.CallerInstructionIndex]
+                        : 0;
+                if (line > 0)
                 {
-                    list.AddRange("Trace back error");
-                }
-                else
-                {
-                    p.LineInfo[frame.CallerInstructionIndex]
-                        .TryFormat(
-                            intFormatBuffer,
-                            out var charsWritten,
-                            provider: CultureInfo.InvariantCulture
-                        );
+                    list.AddRange(":");
+                    line.TryFormat(
+                        intFormatBuffer,
+                        out var charsWritten,
+                        provider: CultureInfo.InvariantCulture
+                    );
                     list.AddRange(intFormatBuffer[..charsWritten]);
                 }
 

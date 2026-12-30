@@ -8,6 +8,7 @@ public static class OpenLibsExtensions
     {
         var globalState = state.GlobalState;
         globalState.Environment["_G"] = globalState.Environment;
+        globalState.LoadedModules["_G"] = globalState.Environment;
         globalState.Environment["_VERSION"] = "Lua 5.2";
         foreach (var func in BasicLibrary.Instance.Functions)
         {
@@ -39,6 +40,7 @@ public static class OpenLibsExtensions
         }
 
         globalState.Environment["coroutine"] = coroutine;
+        globalState.LoadedModules["coroutine"] = coroutine;
     }
 
     public static void OpenIOLibrary(this LuaState state)
@@ -52,9 +54,10 @@ public static class OpenLibsExtensions
 
         var registry = globalState.Registry;
         var standardIO = globalState.Platform.StandardIO;
-        LuaValue stdin = new(new FileHandle(standardIO.Input));
-        LuaValue stdout = new(new FileHandle(standardIO.Output));
-        LuaValue stderr = new(new FileHandle(standardIO.Error));
+        var metatable = globalState.FileHandleMetatable;
+        LuaValue stdin = new(new FileHandle(standardIO.Input, metatable));
+        LuaValue stdout = new(new FileHandle(standardIO.Output, metatable));
+        LuaValue stderr = new(new FileHandle(standardIO.Error, metatable));
         registry["_IO_input"] = stdin;
         registry["_IO_output"] = stdout;
         io["stdin"] = stdin;
@@ -94,13 +97,18 @@ public static class OpenLibsExtensions
         var moduleLibrary = ModuleLibrary.Instance;
         LuaTable searchers = new();
         searchers[1] = new LuaFunction("preload", moduleLibrary.SearcherPreload);
-        searchers[2] = new LuaFunction("searcher_Lua", moduleLibrary.SearcherLua);
+        searchers[2] = new CSharpClosure("searcher_Lua", [package], moduleLibrary.SearcherLua);
         package["searchers"] = searchers;
         package["path"] = "?.lua";
         package["searchpath"] = moduleLibrary.SearchPathFunction;
-        package["config"] = $"{Path.DirectorySeparatorChar}\n;\n?\n!\n-";
+        package["config"] = $"{Path.DirectorySeparatorChar}\n;\n?\n!\n-\n";
         globalState.Environment["package"] = package;
-        globalState.Environment["require"] = moduleLibrary.RequireFunction;
+        globalState.LoadedModules["package"] = package;
+        globalState.Environment["require"] = new CSharpClosure(
+            "require",
+            [package],
+            moduleLibrary.Require
+        );
     }
 
     public static void OpenOperatingSystemLibrary(this LuaState state)
@@ -140,7 +148,7 @@ public static class OpenLibsExtensions
             "index",
             (context, cancellationToken) =>
             {
-                context.GetArgument<string>(0);
+                context.GetStringArgument(0);
                 var key = context.GetArgument(1);
                 return new(context.Return(@string[key]));
             }

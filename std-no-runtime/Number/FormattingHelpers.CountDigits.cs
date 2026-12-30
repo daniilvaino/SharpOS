@@ -1,7 +1,7 @@
 // Ported from dotnet/runtime release/8.0 (v8.0.27, MIT):
 //   src/libraries/System.Private.CoreLib/src/System/Buffers/Text/FormattingHelpers.CountDigits.cs
 //
-// SharpOS cuts: CountDigits(UInt128), CountHexDigits(UInt128) - there is no UInt128 type.
+// Verbatim, the UInt128 overloads included.
 
 using System.Buffers.Binary;
 using System.Diagnostics;
@@ -13,7 +13,46 @@ namespace System.Buffers.Text
 {
     internal static partial class FormattingHelpers
     {
-        // SharpOS cut: CountDigits(UInt128) - no UInt128.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int CountDigits(UInt128 value)
+        {
+            ulong upper = value.Upper;
+
+            // 1e19 is    8AC7_2304_89E8_0000
+            // 1e20 is  5_6BC7_5E2D_6310_0000
+            // 1e21 is 36_35C9_ADC5_DEA0_0000
+
+            if (upper == 0)
+            {
+                // We have less than 64-bits, so just return the lower count
+                return CountDigits(value.Lower);
+            }
+
+            // We have more than 1e19, so we have at least 20 digits
+            int digits = 20;
+
+            if (upper > 5)
+            {
+                // ((2^128) - 1) / 1e20 < 34_02_823_669_209_384_635 which
+                // is 18.5318 digits, meaning the result definitely fits
+                // into 64-bits and we only need to add the lower digit count
+
+                value /= new UInt128(0x5, 0x6BC7_5E2D_6310_0000); // value /= 1e20
+                Debug.Assert(value.Upper == 0);
+
+                digits += CountDigits(value.Lower);
+            }
+            else if ((upper == 5) && (value.Lower >= 0x6BC75E2D63100000))
+            {
+                // We're greater than 1e20, but definitely less than 1e21
+                // so we have exactly 21 digits
+
+                digits++;
+                Debug.Assert(digits == 21);
+            }
+
+            return digits;
+        }
 
         // Based on do_count_digits from https://github.com/fmtlib/fmt/blob/662adf4f33346ba9aba8b072194e319869ede54a/include/fmt/format.h#L1124
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -112,7 +151,12 @@ namespace System.Buffers.Text
             return (int)((value + tableValue) >> 32);
         }
 
-        // SharpOS cut: CountHexDigits(UInt128) - no UInt128.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int CountHexDigits(UInt128 value)
+        {
+            // The number of hex digits is log16(value) + 1, or log2(value) / 4 + 1
+            return ((int)UInt128.Log2(value) >> 2) + 1;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int CountHexDigits(ulong value)

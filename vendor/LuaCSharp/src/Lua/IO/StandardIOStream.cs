@@ -6,6 +6,8 @@ namespace Lua.IO;
 // SharpOS cut: the defaults of ILuaStream through LuaStreamDefaults (no default interface members).
 sealed class StandardIOStream(ILuaStream innerStream) : LuaStreamDefaults, ILuaStream
 {
+    internal ILuaStream InnerStream => innerStream;
+
     public LuaFileOpenMode Mode => innerStream.Mode;
 
     public bool IsOpen => innerStream.IsOpen;

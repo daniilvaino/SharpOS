@@ -34,16 +34,14 @@ public static partial class LuaVirtualMachine
         {
             Stack = state.Stack;
             State = state;
-            LuaClosure = (LuaClosure)frame.Function;
-            FrameBase = frame.Base;
-            VariableArgumentCount = frame.VariableArgumentCount;
-            CurrentReturnFrameBase = frame.ReturnBase;
+            Push(frame);
+            InitialArgumentBase = frame.Base - frame.VariableArgumentCount;
             CancellationToken = cancellationToken;
-            Pc = -1;
             Instruction = default;
             PostOperation = PostOperationType.None;
             BaseCallStackCount = state.CallStackFrameCount;
             LastHookPc = -1;
+            LastDebugPc = -1;
             Task = default;
         }
 
@@ -56,6 +54,7 @@ public static partial class LuaVirtualMachine
         public Prototype Prototype => LuaClosure.Proto;
 
         public int FrameBase;
+        public int InitialArgumentBase;
         public int VariableArgumentCount;
         public CancellationToken CancellationToken;
         public int Pc;
@@ -63,6 +62,12 @@ public static partial class LuaVirtualMachine
         public int CurrentReturnFrameBase;
         public ValueTask<int> Task;
         public int LastHookPc;
+        public int LastDebugPc = -1;
+        public LuaDebugCode? DebugCode;
+        public LuaDebugCode? PreviousDebugCode;
+
+        (Prototype? Prototype, int Pc, bool IsTailCall) previousNativeTailCaller;
+        bool hasNativeTailCaller;
 
         public bool IsTopLevel => BaseCallStackCount == State.CallStackFrameCount;
 
@@ -113,6 +118,7 @@ public static partial class LuaVirtualMachine
             State.LastPc = Pc;
             ref readonly var lastFrame = ref frames[^2];
             LuaClosure = Unsafe.As<LuaClosure>(lastFrame.Function);
+            LastDebugPc = Pc;
             CurrentReturnFrameBase = frame.ReturnBase;
             var callInstruction = Prototype.Code[Pc];
             if (callInstruction.OpCode == OpCode.TailCall)
@@ -124,6 +130,7 @@ public static partial class LuaVirtualMachine
             FrameBase = lastFrame.Base;
             VariableArgumentCount = lastFrame.VariableArgumentCount;
 
+            var argumentBase = frame.Base - frame.VariableArgumentCount;
             var opCode = callInstruction.OpCode;
             if (opCode is OpCode.Eq or OpCode.Lt or OpCode.Le)
             {
@@ -138,7 +145,7 @@ public static partial class LuaVirtualMachine
                     Pc++;
                 }
 
-                State.PopCallStackFrameWithStackPop();
+                State.PopCallStackFrameWithStackPop(argumentBase);
                 return true;
             }
 
@@ -165,15 +172,13 @@ public static partial class LuaVirtualMachine
                     State.PopCallStackFrameWithStackPop(target + 2);
                     return true;
                 case OpCode.SetTable or OpCode.SetTabUp:
-                    target = frame.Base;
+                    target = argumentBase;
                     targetCount = 0;
                     break;
                 // Other opcodes has one result
                 default:
                     Stack.Get(target) = result.Length == 0 ? LuaValue.Nil : result[0];
-                    State.PopCallStackFrameWithStackPop(
-                        Math.Max(target + 1, CurrentReturnFrameBase)
-                    );
+                    State.PopCallStackFrameWithStackPop(Math.Max(target + 1, argumentBase));
                     return true;
             }
 
@@ -198,10 +203,12 @@ public static partial class LuaVirtualMachine
         public void Push(in CallStackFrame frame)
         {
             Pc = -1;
+            LastDebugPc = -1;
             LuaClosure = (LuaClosure)frame.Function;
             FrameBase = frame.Base;
             CurrentReturnFrameBase = frame.ReturnBase;
             VariableArgumentCount = frame.VariableArgumentCount;
+            Stack.PopUntil(FrameBase + LuaClosure.Proto.MaxStackSize);
         }
 
         public void PopOnTopCallStackFrames()
@@ -215,14 +222,35 @@ public static partial class LuaVirtualMachine
             State.PopCallStackFrameUntil(BaseCallStackCount);
         }
 
-        bool ExecutePostOperation(int varArgs, PostOperationType postOperation)
+        public void RecordNativeTailCaller(bool callerWasTailCalled)
+        {
+            // A reentrant VM context must give the outer native callee its call site back.
+            if (!hasNativeTailCaller)
+            {
+                previousNativeTailCaller = State.LastNativeTailCaller;
+                hasNativeTailCaller = true;
+            }
+            State.LastNativeTailCaller = (State.LastCallerPrototype, Pc, callerWasTailCalled);
+        }
+
+        bool ExecutePostOperation(
+            int varArgs,
+            PostOperationType postOperation,
+            CallStackFrameFlags flags
+        )
         {
             var stackCount = Stack.Count;
-            var resultsSpan = Stack.GetBuffer()[CurrentReturnFrameBase..];
+            var resultsSpan = Stack.AsSpan()[CurrentReturnFrameBase..];
             var lastTop = CurrentReturnFrameBase - varArgs;
             switch (postOperation)
             {
-                case PostOperationType.Nop:
+                case PostOperationType.InstructionHook:
+                    // Instruction hooks store the original top in ReturnBase, even
+                    // when their argument registers move to accommodate varargs.
+                    Stack.PopUntil(CurrentReturnFrameBase);
+                    break;
+                case PostOperationType.DiscardResults:
+                    Stack.PopUntil(lastTop);
                     break;
                 case PostOperationType.SetResult:
                     var RA = Instruction.A + FrameBase;
@@ -248,11 +276,14 @@ public static partial class LuaVirtualMachine
                     }
 
                     break;
+                case PostOperationType.Return:
+                    PostOperation = PostOperationType.None;
+                    return Pop(Instruction, FrameBase);
                 case PostOperationType.Self:
                     SelfPostOperation(this, lastTop, resultsSpan);
                     break;
                 case PostOperationType.Compare:
-                    ComparePostOperation(this, lastTop, resultsSpan);
+                    ComparePostOperation(this, lastTop, resultsSpan, flags);
                     break;
             }
 
@@ -271,18 +302,33 @@ public static partial class LuaVirtualMachine
                     toCatchFlag = true;
                     await Task;
                     Task = default;
+                    if (PostOperation == PostOperationType.Debugger)
+                    {
+                        // Dispatch the saved instruction without counting or firing its Lua hook twice.
+                        if (State.HookCount != 0)
+                            State.HookCount++;
+                        LastHookPc = Pc + 1;
+                        toCatchFlag = false;
+                        ThrowIfCancellationRequested();
+                        continue;
+                    }
                     ref readonly var frame = ref State.GetCurrentFrame();
                     CurrentReturnFrameBase = frame.ReturnBase;
                     var variableArgumentCount = frame.VariableArgumentCount;
+                    var frameFlags = frame.Flags;
                     if (
                         PostOperation
-                        is not (PostOperationType.TailCall or PostOperationType.DontPop)
+                        is not (
+                            PostOperationType.TailCall
+                            or PostOperationType.Return
+                            or PostOperationType.DontPop
+                        )
                     )
                     {
                         State.PopCallStackFrame();
                     }
 
-                    if (!ExecutePostOperation(variableArgumentCount, PostOperation))
+                    if (!ExecutePostOperation(variableArgumentCount, PostOperation, frameFlags))
                     {
                         break;
                     }
@@ -295,27 +341,51 @@ public static partial class LuaVirtualMachine
                 return State.Stack.Count - returnFrameBase;
             }
             catch (Exception e)
+                when (State.ErrorHandlerIndex != 0 && e is not OperationCanceledException)
             {
-                if (toCatchFlag)
+                var exception = await State.HandleErrorAsync(e, CancellationToken);
+                State.CloseUpValues(InitialArgumentBase);
+                PopOnTopCallStackFrames();
+                throw exception;
+            }
+            catch (Exception e)
+            {
+                Exception exception = e;
+                if (
+                    toCatchFlag
+                    && e is not (LuaRuntimeException or LuaCanceledException)
+                    && PostOperation != PostOperationType.Return
+                )
                 {
-                    State.CloseUpValues(FrameBase);
-                    if (e is not (LuaRuntimeException or LuaCanceledException))
-                    {
-                        Exception newException =
-                            e is OperationCanceledException
-                                ? new LuaCanceledException(State, CancellationToken, e)
-                                : new LuaRuntimeException(State, e);
-                        PopOnTopCallStackFrames();
-                        throw newException;
-                    }
-
-                    PopOnTopCallStackFrames();
+                    exception = e is OperationCanceledException cancelled
+                        ? new LuaCanceledException(
+                            State,
+                            State.GetCancellationOrigin(cancelled.CancellationToken),
+                            e
+                        )
+                        : new LuaRuntimeException(State, e);
                 }
-
+                State.CloseUpValues(InitialArgumentBase);
+                PopOnTopCallStackFrames();
+                if (!ReferenceEquals(exception, e))
+                    throw exception;
                 throw;
             }
             finally
             {
+                if (hasNativeTailCaller)
+                {
+                    State.LastNativeTailCaller = previousNativeTailCaller;
+                    previousNativeTailCaller = default;
+                    hasNativeTailCaller = false;
+                }
+                Stack = null!;
+                State = null!;
+                LuaClosure = null!;
+                DebugCode = null;
+                PreviousDebugCode = null;
+                Task = default;
+                CancellationToken = default;
                 pool.TryPush(this);
             }
         }
@@ -340,14 +410,17 @@ public static partial class LuaVirtualMachine
     enum PostOperationType
     {
         None,
-        Nop,
+        InstructionHook,
+        DiscardResults,
         SetResult,
         TForCall,
         Call,
         TailCall,
+        Return,
         Self,
         Compare,
         DontPop,
+        Debugger,
     }
 
     internal static ValueTask<int> ExecuteClosureAsync(
@@ -376,7 +449,39 @@ public static partial class LuaVirtualMachine
         {
             // This is a label to restart the execution when new function is called or restarted
             Restart:
-            ref var instructionsHead = ref Unsafe.AsRef(in context.Prototype.Code[0]);
+            var debugger = Volatile.Read(ref context.GlobalState.Debugger);
+            {
+                // Alternating between two prototypes (a caller and its callee) is the common case,
+                // so keep the previous execution copy and reuse it instead of asking the session
+                // on every entry and return.
+                var current = context.DebugCode;
+                var prototype = context.Prototype;
+                if (
+                    current == null
+                    || current.Prototype != prototype
+                    || current.Identity != debugger?.Identity
+                )
+                {
+                    var previous = context.PreviousDebugCode;
+                    if (
+                        previous != null
+                        && previous.Prototype == prototype
+                        && previous.Identity == debugger?.Identity
+                    )
+                    {
+                        context.DebugCode = previous;
+                        context.PreviousDebugCode = current;
+                    }
+                    else
+                    {
+                        context.PreviousDebugCode = current;
+                        context.DebugCode = debugger?.GetExecutionCode(prototype);
+                    }
+                }
+            }
+            ref var instructionsHead = ref context.DebugCode != null
+                ? ref context.DebugCode.Code[0]
+                : ref Unsafe.AsRef(in context.Prototype.Code[0]);
             var frameBase = context.FrameBase;
             var stack = context.Stack;
             stack.EnsureCapacity(frameBase + context.Prototype.MaxStackSize);
@@ -395,7 +500,7 @@ public static partial class LuaVirtualMachine
                 if (ExecutePerInstructionHook(context))
                 {
                     {
-                        context.PostOperation = PostOperationType.Nop;
+                        context.PostOperation = PostOperationType.InstructionHook;
                         return true;
                     }
                 }
@@ -404,9 +509,20 @@ public static partial class LuaVirtualMachine
             }
 
             Loop:
-            while (true)
+            Instruction instruction;
+            if (context.PostOperation == PostOperationType.Debugger)
             {
-                var instruction = Unsafe.Add(ref instructionsHead, ++context.Pc);
+                context.PostOperation = PostOperationType.None;
+                context.Pc++;
+                instruction = context.Instruction;
+            }
+            else
+            {
+                instruction = Unsafe.Add(ref instructionsHead, ++context.Pc);
+            }
+
+            for (; ; instruction = Unsafe.Add(ref instructionsHead, ++context.Pc))
+            {
                 context.Instruction = instruction;
                 if (--hookCount == 0 || (lineHookFlag && context.Pc != context.LastHookPc))
                 {
@@ -414,6 +530,7 @@ public static partial class LuaVirtualMachine
                 }
 
                 context.LastHookPc = -1;
+                Dispatch:
                 var iA = instruction.A;
                 var opCode = instruction.OpCode;
                 switch (opCode)
@@ -523,13 +640,17 @@ public static partial class LuaVirtualMachine
 
                         if (table.TryReadTable(out luaTable))
                         {
-                            ref var valueRef = ref luaTable.FindValue(vb);
+                            ref var valueRef = ref luaTable.FindValueForWrite(vb);
                             if (
                                 !Unsafe.IsNullRef(ref valueRef)
                                 && valueRef.Type != LuaValueType.Nil
                             )
                             {
-                                valueRef = RKC(ref stackHead, ref constHead, instruction);
+                                luaTable.SetExistingValue(
+                                    vb,
+                                    ref valueRef,
+                                    RKC(ref stackHead, ref constHead, instruction)
+                                );
                                 continue;
                             }
                         }
@@ -596,60 +717,95 @@ public static partial class LuaVirtualMachine
 
                         return true;
                     case OpCode.Add:
-                    case OpCode.Sub:
-                    case OpCode.Mul:
-                    case OpCode.Div:
-                    case OpCode.Mod:
-                    case OpCode.Pow:
                         Markers.Add();
-                        Markers.Sub();
-                        Markers.Mul();
-                        Markers.Div();
-                        Markers.Mod();
-                        Markers.Pow();
-
                         stackHead = ref stack.FastGet(frameBase);
                         vb = ref RKB(ref stackHead, ref constHead, instruction);
                         vc = ref RKC(ref stackHead, ref constHead, instruction);
-
-                        [MethodImpl(MethodImplOptions.NoInlining)]
-                        static double Mod(double a, double b)
+                        if (vb.Type != LuaValueType.Number || vc.Type != LuaValueType.Number)
                         {
-                            var mod = a % b;
-                            if ((b > 0 && mod < 0) || (b < 0 && mod > 0))
-                            {
-                                mod += b;
-                            }
-
-                            return mod;
+                            goto ArithmeticSlowPath;
                         }
 
-                        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-                        static double ArithmeticOperation(OpCode code, double a, double b)
+                        Unsafe.Add(ref stackHead, iA) =
+                            vb.UnsafeReadDouble() + vc.UnsafeReadDouble();
+                        stack.NotifyTop(iA + frameBase + 1);
+                        continue;
+                    case OpCode.Sub:
+                        Markers.Sub();
+                        stackHead = ref stack.FastGet(frameBase);
+                        vb = ref RKB(ref stackHead, ref constHead, instruction);
+                        vc = ref RKC(ref stackHead, ref constHead, instruction);
+                        if (vb.Type != LuaValueType.Number || vc.Type != LuaValueType.Number)
                         {
-                            return code switch
-                            {
-                                OpCode.Add => a + b,
-                                OpCode.Sub => a - b,
-                                OpCode.Mul => a * b,
-                                OpCode.Div => a / b,
-                                OpCode.Mod => Mod(a, b),
-                                OpCode.Pow => Math.Pow(a, b),
-                                _ => 0,
-                            };
+                            goto ArithmeticSlowPath;
                         }
 
-                        if (vb.Type == LuaValueType.Number && vc.Type == LuaValueType.Number)
+                        Unsafe.Add(ref stackHead, iA) =
+                            vb.UnsafeReadDouble() - vc.UnsafeReadDouble();
+                        stack.NotifyTop(iA + frameBase + 1);
+                        continue;
+                    case OpCode.Mul:
+                        Markers.Mul();
+                        stackHead = ref stack.FastGet(frameBase);
+                        vb = ref RKB(ref stackHead, ref constHead, instruction);
+                        vc = ref RKC(ref stackHead, ref constHead, instruction);
+                        if (vb.Type != LuaValueType.Number || vc.Type != LuaValueType.Number)
                         {
-                            Unsafe.Add(ref stackHead, iA) = ArithmeticOperation(
-                                opCode,
-                                vb.UnsafeReadDouble(),
-                                vc.UnsafeReadDouble()
-                            );
-                            stack.NotifyTop(iA + frameBase + 1);
-                            continue;
+                            goto ArithmeticSlowPath;
                         }
 
+                        Unsafe.Add(ref stackHead, iA) =
+                            vb.UnsafeReadDouble() * vc.UnsafeReadDouble();
+                        stack.NotifyTop(iA + frameBase + 1);
+                        continue;
+                    case OpCode.Div:
+                        Markers.Div();
+                        stackHead = ref stack.FastGet(frameBase);
+                        vb = ref RKB(ref stackHead, ref constHead, instruction);
+                        vc = ref RKC(ref stackHead, ref constHead, instruction);
+                        if (vb.Type != LuaValueType.Number || vc.Type != LuaValueType.Number)
+                        {
+                            goto ArithmeticSlowPath;
+                        }
+
+                        Unsafe.Add(ref stackHead, iA) =
+                            vb.UnsafeReadDouble() / vc.UnsafeReadDouble();
+                        stack.NotifyTop(iA + frameBase + 1);
+                        continue;
+                    case OpCode.Mod:
+                        Markers.Mod();
+                        stackHead = ref stack.FastGet(frameBase);
+                        vb = ref RKB(ref stackHead, ref constHead, instruction);
+                        vc = ref RKC(ref stackHead, ref constHead, instruction);
+                        if (vb.Type != LuaValueType.Number || vc.Type != LuaValueType.Number)
+                        {
+                            goto ArithmeticSlowPath;
+                        }
+
+                        Unsafe.Add(ref stackHead, iA) = Mod(
+                            vb.UnsafeReadDouble(),
+                            vc.UnsafeReadDouble()
+                        );
+                        stack.NotifyTop(iA + frameBase + 1);
+                        continue;
+                    case OpCode.Pow:
+                        Markers.Pow();
+                        stackHead = ref stack.FastGet(frameBase);
+                        vb = ref RKB(ref stackHead, ref constHead, instruction);
+                        vc = ref RKC(ref stackHead, ref constHead, instruction);
+                        if (vb.Type != LuaValueType.Number || vc.Type != LuaValueType.Number)
+                        {
+                            goto ArithmeticSlowPath;
+                        }
+
+                        Unsafe.Add(ref stackHead, iA) = Math.Pow(
+                            vb.UnsafeReadDouble(),
+                            vc.UnsafeReadDouble()
+                        );
+                        stack.NotifyTop(iA + frameBase + 1);
+                        continue;
+
+                        ArithmeticSlowPath:
                         if (vb.TryReadDouble(out numB) && vc.TryReadDouble(out var numC))
                         {
                             Unsafe.Add(ref stackHead, iA) = ArithmeticOperation(opCode, numB, numC);
@@ -670,6 +826,7 @@ public static partial class LuaVirtualMachine
                         }
 
                         return true;
+
                     case OpCode.Unm:
                         Markers.Unm();
                         stackHead = ref stack.FastGet(frameBase);
@@ -755,6 +912,21 @@ public static partial class LuaVirtualMachine
                         if (vb == vc)
                         {
                             if (iA != 1)
+                            {
+                                context.Pc++;
+                            }
+
+                            continue;
+                        }
+
+                        // Lua 5.2 only invokes __eq for tables/userdata of the
+                        // same type. Primitive inequality needs no slow-path call.
+                        if (
+                            vb.Type != vc.Type
+                            || vb.Type is not (LuaValueType.Table or LuaValueType.UserData)
+                        )
+                        {
+                            if (iA == 1)
                             {
                                 context.Pc++;
                             }
@@ -888,6 +1060,12 @@ public static partial class LuaVirtualMachine
                     case OpCode.Return:
                         Markers.Return();
                         context.State.CloseUpValues(frameBase);
+                        if (
+                            context.State.IsReturnHookEnabled
+                            && !context.State.IsInHook
+                            && ExecuteReturnHook(context)
+                        )
+                            return true;
                         if (context.Pop(instruction, frameBase))
                         {
                             goto Restart;
@@ -902,7 +1080,7 @@ public static partial class LuaVirtualMachine
                         var step = Unsafe.Add(ref indexRef, 2).UnsafeReadDouble();
                         var index = indexRef.UnsafeReadDouble() + step;
 
-                        if (step >= 0 ? index <= limit : limit <= index)
+                        if (step > 0 ? index <= limit : limit <= index)
                         {
                             context.Pc += instruction.SBx;
                             indexRef = index;
@@ -942,6 +1120,14 @@ public static partial class LuaVirtualMachine
                         indexRef = init - step;
                         stack.NotifyTop(iA + frameBase + 1);
                         context.Pc += instruction.SBx;
+                        // Track an untrapped initial header so its first backward jump is a line event.
+                        if (
+                            context.DebugCode != null
+                            && (uint)(context.Pc + 1) < (uint)context.DebugCode.Code.Length
+                            && Unsafe.Add(ref instructionsHead, context.Pc + 1).OpCode
+                                == OpCode.ForLoop
+                        )
+                            context.LastDebugPc = context.Pc + 1;
                         continue;
                     case OpCode.TForCall:
                         Markers.TForCall();
@@ -979,7 +1165,9 @@ public static partial class LuaVirtualMachine
                         stack.EnsureCapacity(ra1);
                         stack.Get(ra1 - 1) = new LuaClosure(
                             context.State,
-                            context.Prototype.ChildPrototypes[instruction.Bx]
+                            context.Prototype.ChildPrototypes[instruction.Bx],
+                            context.LuaClosure,
+                            frameBase
                         );
                         stack.NotifyTop(ra1);
 
@@ -1017,8 +1205,20 @@ public static partial class LuaVirtualMachine
                         }
 
                         continue;
-                    case OpCode.ExtraArg:
                     default:
+                        if (opCode == DebuggerBreakOpCode && context.DebugCode is { } code)
+                        {
+                            instruction = code.Prototype.Code[context.Pc];
+                            if (instruction.OpCode == DebuggerBreakOpCode)
+                            {
+                                ThrowLuaNotImplementedException(context, instruction.OpCode);
+                                return true;
+                            }
+                            context.Instruction = instruction;
+                            if (code.Enabled && ExecuteDebuggerCheckpoint(context, code))
+                                return true;
+                            goto Dispatch;
+                        }
                         ThrowLuaNotImplementedException(context, context.Instruction.OpCode);
                         return true;
                 }
@@ -1030,20 +1230,38 @@ public static partial class LuaVirtualMachine
         }
         catch (Exception e)
         {
-            context.State.CloseUpValues(context.FrameBase);
-            if (e is not (LuaRuntimeException or LuaCanceledException))
+            if (
+                e is not (LuaRuntimeException or LuaCanceledException)
+                && context.PostOperation != PostOperationType.Return
+            )
             {
-                Exception newException =
-                    e is OperationCanceledException
-                        ? new LuaCanceledException(context.State, context.CancellationToken, e)
-                        : new LuaRuntimeException(context.State, e);
-                context.PopOnTopCallStackFrames();
+                Exception newException = e is OperationCanceledException cancelled
+                    ? new LuaCanceledException(
+                        context.State,
+                        context.State.GetCancellationOrigin(cancelled.CancellationToken),
+                        e
+                    )
+                    : new LuaRuntimeException(context.State, e);
                 throw newException;
             }
 
-            context.PopOnTopCallStackFrames();
             throw;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static double ArithmeticOperation(OpCode code, double a, double b)
+    {
+        return code switch
+        {
+            OpCode.Add => a + b,
+            OpCode.Sub => a - b,
+            OpCode.Mul => a * b,
+            OpCode.Div => a / b,
+            OpCode.Mod => Mod(a, b),
+            OpCode.Pow => Math.Pow(a, b),
+            _ => 0,
+        };
     }
 
     static void ThrowLuaRuntimeException(VirtualMachineExecutionContext context, string message)
@@ -1065,13 +1283,9 @@ public static partial class LuaVirtualMachine
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static double Mod(double a, double b)
     {
-        var mod = a % b;
-        if ((b > 0 && mod < 0) || (b < 0 && mod > 0))
-        {
-            mod += b;
-        }
-
-        return mod;
+        // Lua 5.2 uses this expression, including its floating-point rounding.
+        // A sign-adjusted remainder differs for values such as 5 and 0.1.
+        return a - (Math.Floor(a / b) * b);
     }
 
     static void SelfPostOperation(
@@ -1098,7 +1312,14 @@ public static partial class LuaVirtualMachine
         var c = instruction.C;
         stack.SetTop(context.FrameBase + c + 1);
         var a = instruction.A;
-        var task = Concat(context, context.FrameBase + a, c - b + 1);
+        var total = ConcatStrings(stack, c - b + 1, context.State.Platform.NumberFormat);
+        if (total == 1)
+        {
+            stack.Get(context.FrameBase + a) = stack.AsSpan()[^1];
+            return true;
+        }
+
+        var task = Concat(context, context.FrameBase + a, total);
         if (task.IsCompleted)
         {
             _ = task.Result;
@@ -1106,7 +1327,8 @@ public static partial class LuaVirtualMachine
         }
 
         context.Task = task;
-        context.PostOperation = PostOperationType.None;
+        // Concat owns and pops its metamethod frames, including on suspension.
+        context.PostOperation = PostOperationType.DontPop;
         return false;
     }
 
@@ -1117,82 +1339,20 @@ public static partial class LuaVirtualMachine
         int total
     )
     {
-        static bool ToString(ref LuaValue v)
-        {
-            if (v.Type == LuaValueType.String)
-            {
-                return true;
-            }
-
-            if (v.Type == LuaValueType.Number)
-            {
-                v = v.ToString();
-                return true;
-            }
-
-            return false;
-        }
-
         var stack = context.Stack;
         do
         {
-            var top = context.State.Stack.Count;
-            var n = 2;
-            ref var lhs = ref stack.Get(top - 2);
-            ref var rhs = ref stack.Get(top - 1);
-            if (!(lhs.Type is LuaValueType.String or LuaValueType.Number) || !ToString(ref rhs))
-            {
-                await ExecuteBinaryOperationMetaMethod(top - 2, lhs, rhs, context, OpCode.Concat);
-            }
-            else if (rhs.UnsafeReadString().Length == 0)
-            {
-                ToString(ref lhs);
-            }
-            else if (lhs.TryReadString(out var str) && str.Length == 0)
-            {
-                lhs = rhs;
-            }
-            else
-            {
-                var tl = rhs.UnsafeReadString().Length;
-
-                var i = 1;
-                for (; i < total; i++)
-                {
-                    ref var v = ref stack.Get(top - i - 1);
-                    if (!ToString(ref v))
-                    {
-                        break;
-                    }
-
-                    tl += v.UnsafeReadString().Length;
-                }
-
-                n = i;
-                stack.Get(top - n) = string.Create(
-                    tl,
-                    (stack, top - n),
-                    static (span, pair) =>
-                    {
-                        var (stack, index) = pair;
-                        foreach (var v in stack.AsSpan().Slice(index))
-                        {
-                            var s = v.UnsafeReadString();
-                            if (s.Length == 0)
-                            {
-                                continue;
-                            }
-
-                            s.AsSpan().CopyTo(span);
-                            span = span[s.Length..];
-                        }
-                    }
-                );
-            }
-
-            total -= n - 1;
-            stack.PopUntil(top - (n - 1));
-        } while (total > 1);
+            var top = stack.Count;
+            await ExecuteBinaryOperationMetaMethod(
+                top - 2,
+                stack.Get(top - 2),
+                stack.Get(top - 1),
+                context,
+                OpCode.Concat
+            );
+            stack.PopUntil(top - 1);
+            total--;
+        } while ((total = ConcatStrings(stack, total, context.State.Platform.NumberFormat)) > 1);
 
         stack.Get(target) = stack.AsSpan()[^1];
 
@@ -1206,7 +1366,44 @@ public static partial class LuaVirtualMachine
         CancellationToken ct
     )
     {
-        static bool ToString(ref LuaValue v)
+        var stack = state.Stack;
+        if ((uint)total > (uint)stack.Count)
+            throw new ArgumentOutOfRangeException(nameof(total));
+        var returnBase = stack.Count - total;
+        try
+        {
+            if (total == 0)
+            {
+                stack.Push("");
+                return "";
+            }
+            while ((total = ConcatStrings(stack, total, state.Platform.NumberFormat)) > 1)
+            {
+                var top = stack.Count;
+                var value = await ExecuteBinaryOperationMetaMethod(
+                    state,
+                    stack.Get(top - 2),
+                    stack.Get(top - 1),
+                    OpCode.Concat,
+                    ct
+                );
+                stack.Get(top - 2) = value;
+                stack.PopUntil(top - 1);
+                total--;
+            }
+            return stack.AsSpan()[^1];
+        }
+        catch
+        {
+            stack.PopUntil(returnBase);
+            throw;
+        }
+    }
+
+    // Reduce the primitive suffix synchronously. A remaining pair needs __concat.
+    static int ConcatStrings(LuaStack stack, int total, LuaNumberFormat numberFormat)
+    {
+        static bool ToString(ref LuaValue v, LuaNumberFormat numberFormat)
         {
             if (v.Type == LuaValueType.String)
             {
@@ -1215,34 +1412,29 @@ public static partial class LuaVirtualMachine
 
             if (v.Type == LuaValueType.Number)
             {
-                v = v.ToString();
+                v = v.ToLuaString(numberFormat);
                 return true;
             }
 
             return false;
         }
 
-        var stack = state.Stack;
-        do
+        while (total > 1)
         {
             var top = stack.Count;
             var n = 2;
             ref var lhs = ref stack.Get(top - 2);
             ref var rhs = ref stack.Get(top - 1);
-            if (!(lhs.Type is LuaValueType.String or LuaValueType.Number) || !ToString(ref rhs))
+            if (
+                !(lhs.Type is LuaValueType.String or LuaValueType.Number)
+                || !ToString(ref rhs, numberFormat)
+            )
             {
-                var value = await ExecuteBinaryOperationMetaMethod(
-                    state,
-                    lhs,
-                    rhs,
-                    OpCode.Concat,
-                    ct
-                );
-                stack.Get(top - 2) = value;
+                return total;
             }
             else if (rhs.UnsafeReadString().Length == 0)
             {
-                ToString(ref lhs);
+                ToString(ref lhs, numberFormat);
             }
             else if (lhs.TryReadString(out var str) && str.Length == 0)
             {
@@ -1256,7 +1448,7 @@ public static partial class LuaVirtualMachine
                 for (; i < total; i++)
                 {
                     ref var v = ref stack.Get(top - i - 1);
-                    if (!ToString(ref v))
+                    if (!ToString(ref v, numberFormat))
                     {
                         break;
                     }
@@ -1288,9 +1480,9 @@ public static partial class LuaVirtualMachine
 
             total -= n - 1;
             stack.PopUntil(top - (n - 1));
-        } while (total > 1);
+        }
 
-        return stack.AsSpan()[^1];
+        return total;
     }
 
     [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
@@ -1310,41 +1502,12 @@ public static partial class LuaVirtualMachine
         )
         {
             var stack = context.Stack;
-            var argCount = 2;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
-            {
-                if (
-                    metamethod.TryGetMetamethod(
-                        context.GlobalState,
-                        Metamethods.Call,
-                        out metamethod
-                    ) && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                    argCount++;
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(
-                        GetstateWithCurrentPc(context),
-                        "call",
-                        metamethod
-                    );
-                }
-            }
+            var newBase = stack.Count;
+            var func = PrepareOperationMetamethod(context.State, metamethod, vb, vc, context);
+            var (argCount, varArgCount) = PrepareForFunctionCall(context.State, func, newBase);
+            newBase += varArgCount;
 
-            stack.Push(vb);
-            stack.Push(vc);
-            var varArgCount = func.GetVariableArgumentCount(argCount);
-
-            var newFrame = func.CreateNewFrame(
-                context,
-                stack.Count - argCount + varArgCount,
-                target,
-                varArgCount
-            );
+            var newFrame = func.CreateNewFrame(context, newBase, target, varArgCount);
             var state = context.State;
             state.PushCallStackFrame(newFrame);
             try
@@ -1358,17 +1521,20 @@ public static partial class LuaVirtualMachine
                 if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
                 {
                     await ExecuteCallHook(functionContext, context.CancellationToken);
-                    stack.PopUntil(target + 1);
-                    context.PostOperation = PostOperationType.DontPop;
-                    context.ThrowIfCancellationRequested();
-                    return;
+                }
+                else
+                {
+                    await func.Func(functionContext, context.CancellationToken);
                 }
 
-                await func.Func(functionContext, context.CancellationToken);
-                stack.PopUntil(target + 1);
-                context.PostOperation = PostOperationType.DontPop;
+                stack.SetTop(target + 1);
                 context.ThrowIfCancellationRequested();
                 return;
+            }
+            catch (Exception exception)
+                when (state.ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+            {
+                throw await state.HandleErrorAsync(exception, context.CancellationToken);
             }
             finally
             {
@@ -1531,6 +1697,7 @@ public static partial class LuaVirtualMachine
         };
 
         state.PushCallStackFrame(newFrame);
+        var entered = state.EnterExecution();
         try
         {
             var functionContext = new LuaFunctionExecutionContext
@@ -1540,13 +1707,9 @@ public static partial class LuaVirtualMachine
                 ReturnFrameBase = returnBase,
             };
             if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
-            {
                 await ExecuteCallHook(functionContext, cancellationToken);
-            }
             else
-            {
                 await func.Func(functionContext, cancellationToken);
-            }
 
             state.ThrowIfCancellationRequested(cancellationToken);
             return state.Stack.Count - returnBase;
@@ -1564,9 +1727,15 @@ public static partial class LuaVirtualMachine
 
             throw;
         }
+        catch (Exception exception) when (state.ErrorHandlerIndex != 0)
+        {
+            var handled = await state.HandleErrorAsync(exception, cancellationToken);
+            throw handled;
+        }
         finally
         {
             state.PopCallStackFrame();
+            state.ExitExecution(entered);
         }
     }
 
@@ -1626,12 +1795,16 @@ public static partial class LuaVirtualMachine
             newBase,
             isMetamethod
         );
-        newBase = context.FrameBase + variableArgumentCount;
+        var argumentBase = context.FrameBase - context.VariableArgumentCount;
+        newBase = argumentBase + variableArgumentCount;
         stack.PopUntil(newBase + argumentCount);
 
         var lastFrame = state.GetCurrentFrame();
+        // Ordinary calls reserve a callable/result slot immediately before their arguments.
+        if (lastFrame.ReturnBase == argumentBase - 1)
+            stack.Get(lastFrame.ReturnBase) = func;
         state.LastPc = context.Pc;
-        state.LastCallerFunction = lastFrame.Function;
+        state.LastCallerPrototype = context.Prototype;
         var newFrame = func.CreateNewTailCallFrame(
             context,
             newBase,
@@ -1640,8 +1813,14 @@ public static partial class LuaVirtualMachine
         );
 
         newFrame.CallerInstructionIndex = lastFrame.CallerInstructionIndex;
-        newFrame.Version = lastFrame.Version;
+        newFrame.Flags |= lastFrame.Flags & CallStackFrameFlags.ReversedLe;
         state.ReplaceCallStackFrame(newFrame);
+        // Release the replaced closure before a hook or native tail callee can suspend.
+        context.LuaClosure = null!;
+
+        var isLuaClosure = func is LuaClosure;
+        if (!isLuaClosure)
+            context.RecordNativeTailCaller(lastFrame.IsTailCall);
 
         if (state.CallOrReturnHookMask.Value != 0 && !context.State.IsInHook)
         {
@@ -1651,7 +1830,7 @@ public static partial class LuaVirtualMachine
             return false;
         }
 
-        if (func is LuaClosure)
+        if (isLuaClosure)
         {
             context.Push(newFrame);
             doRestart = true;
@@ -1721,6 +1900,9 @@ public static partial class LuaVirtualMachine
         }
 
         var newBase = RA + 3 + instruction.C;
+        // Iterator arguments are scratch slots beyond the loop variables and
+        // can extend past the prototype's reserved register window.
+        stack.EnsureCapacity(newBase + (isMetamethod ? 3 : 2));
 
         if (isMetamethod)
         {
@@ -1736,13 +1918,12 @@ public static partial class LuaVirtualMachine
             stack.SetTop(newBase + 2);
         }
 
-        var argumentCount = isMetamethod ? 3 : 2;
-        var variableArgumentCount = iterator.GetVariableArgumentCount(argumentCount);
-        if (variableArgumentCount != 0)
-        {
-            PrepareVariableArgument(stack, newBase, argumentCount, variableArgumentCount);
-            newBase += variableArgumentCount;
-        }
+        var (argumentCount, variableArgumentCount) = PrepareForFunctionCall(
+            context.State,
+            iterator,
+            newBase
+        );
+        newBase += variableArgumentCount;
 
         stack.PopUntil(newBase + argumentCount);
 
@@ -1815,18 +1996,22 @@ public static partial class LuaVirtualMachine
             c = context.Prototype.Code[context.Pc].Ax;
         }
 
-        table.EnsureArrayCapacity(((c - 1) * 50) + count);
-        stack.GetBuffer().Slice(RA + 1, count).CopyTo(table.GetArraySpan()[((c - 1) * 50)..]);
+        table.SetArrayValues((c - 1) * 50, stack.GetBuffer().Slice(RA + 1, count));
         stack.PopUntil(RA + 1);
     }
 
     static void ComparePostOperation(
         VirtualMachineExecutionContext context,
         int lastTop,
-        Span<LuaValue> results
+        Span<LuaValue> results,
+        CallStackFrameFlags flags
     )
     {
         var compareResult = results.Length != 0 && results[0].ToBoolean();
+        if ((flags & CallStackFrameFlags.ReversedLe) != 0)
+        {
+            compareResult = !compareResult;
+        }
         if (compareResult != (context.Instruction.A == 1))
         {
             context.Pc++;
@@ -1871,12 +2056,12 @@ public static partial class LuaVirtualMachine
         out bool doRestart
     )
     {
-        var targetTable = table;
         const int MAX_LOOP = 100;
         doRestart = false;
-        var skip = targetTable.Type == LuaValueType.Table;
+        var skip = table.Type == LuaValueType.Table;
         for (var i = 0; i < MAX_LOOP; i++)
         {
+            var targetTable = table;
             if (table.TryReadTable(out var luaTable))
             {
                 if (!skip && luaTable.TryGetValue(key, out value))
@@ -1971,18 +2156,21 @@ public static partial class LuaVirtualMachine
     {
         doRestart = false;
         var stack = context.Stack;
+        var newBase = stack.Count;
         stack.Push(table);
         stack.Push(key);
-        var newFrame = indexTable.CreateNewFrame(context, stack.Count - 2);
+        var (argCount, varArgCount) = PrepareForFunctionCall(context.State, indexTable, newBase);
+        newBase += varArgCount;
+        var newFrame = indexTable.CreateNewFrame(context, newBase, newBase, varArgCount);
 
         context.State.PushCallStackFrame(newFrame);
         if (context.State.CallOrReturnHookMask.Value != 0 && !context.State.IsInHook)
         {
             context.PostOperation =
-                context.Instruction.OpCode == OpCode.GetTable
-                    ? PostOperationType.SetResult
-                    : PostOperationType.Self;
-            context.Task = ExecuteCallHook(context, newFrame, 2);
+                context.Instruction.OpCode == OpCode.Self
+                    ? PostOperationType.Self
+                    : PostOperationType.SetResult;
+            context.Task = ExecuteCallHook(context, newFrame, argCount);
             doRestart = false;
             result = default;
             return false;
@@ -2000,7 +2188,7 @@ public static partial class LuaVirtualMachine
             new()
             {
                 State = context.State,
-                ArgumentCount = 2,
+                ArgumentCount = argCount,
                 ReturnFrameBase = newFrame.ReturnBase,
             },
             context.CancellationToken
@@ -2009,17 +2197,16 @@ public static partial class LuaVirtualMachine
         if (!task.IsCompleted)
         {
             context.PostOperation =
-                context.Instruction.OpCode == OpCode.GetTable
-                    ? PostOperationType.SetResult
-                    : PostOperationType.Self;
+                context.Instruction.OpCode == OpCode.Self
+                    ? PostOperationType.Self
+                    : PostOperationType.SetResult;
             context.Task = task;
             result = default;
             return false;
         }
 
-        var awaiter = task.GetAwaiter();
-        awaiter.GetResult();
-        var results = stack.GetBuffer()[newFrame.ReturnBase..];
+        task.GetAwaiter().GetResult();
+        var results = stack.AsSpan()[newFrame.ReturnBase..];
         result = results.Length == 0 ? default : results[0];
         context.State.PopCallStackFrameWithStackPop();
         return true;
@@ -2030,14 +2217,15 @@ public static partial class LuaVirtualMachine
         LuaState state,
         LuaValue table,
         LuaValue key,
-        CancellationToken ct
+        CancellationToken ct,
+        bool isHostCall = false
     )
     {
-        var targetTable = table;
         const int MAX_LOOP = 100;
-        var skip = targetTable.Type == LuaValueType.Table;
+        var skip = table.Type == LuaValueType.Table;
         for (var i = 0; i < MAX_LOOP; i++)
         {
+            var targetTable = table;
             if (table.TryReadTable(out var luaTable))
             {
                 if (!skip && luaTable.TryGetValue(key, out var value))
@@ -2071,7 +2259,7 @@ public static partial class LuaVirtualMachine
             Function:
             if (table.TryReadFunction(out var function))
             {
-                return CallGetTableFunc(state, function, targetTable, key, ct);
+                return CallGetTableFunc(state, function, targetTable, key, ct, isHostCall);
             }
         }
 
@@ -2085,40 +2273,61 @@ public static partial class LuaVirtualMachine
         LuaFunction indexTable,
         LuaValue table,
         LuaValue key,
-        CancellationToken ct
+        CancellationToken ct,
+        bool isHostCall
     )
     {
         var stack = state.Stack;
         var top = stack.Count;
-        stack.Push(table);
-        stack.Push(key);
-        var varArgCount = indexTable.GetVariableArgumentCount(2);
+        var framePushed = false;
+        var entered = state.EnterExecution();
+        var previousHandler = isHostCall ? state.ErrorHandlerIndex : 0;
+        if (previousHandler != 0)
+            state.ErrorHandlerIndex = 0;
+        try
+        {
+            stack.Push(table);
+            stack.Push(key);
+            var (argCount, varArgCount) = PrepareForFunctionCall(state, indexTable, top);
 
-        var newFrame = new CallStackFrame
-        {
-            Base = state.Stack.Count - 2 + varArgCount,
-            VariableArgumentCount = varArgCount,
-            Function = indexTable,
-            ReturnBase = top,
-        };
+            var newFrame = new CallStackFrame
+            {
+                Base = top + varArgCount,
+                VariableArgumentCount = varArgCount,
+                Function = indexTable,
+                ReturnBase = top,
+            };
 
-        state.PushCallStackFrame(newFrame);
-        var functionContext = new LuaFunctionExecutionContext
-        {
-            State = state,
-            ArgumentCount = 2,
-            ReturnFrameBase = top,
-        };
-        if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
-        {
-            await ExecuteCallHook(functionContext, ct);
+            state.PushCallStackFrame(newFrame);
+            framePushed = true;
+            var functionContext = new LuaFunctionExecutionContext
+            {
+                State = state,
+                ArgumentCount = argCount,
+                ReturnFrameBase = top,
+            };
+            if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
+                await ExecuteCallHook(functionContext, ct);
+            else
+                await indexTable.Func(functionContext, ct);
+            var results = stack.AsSpan()[top..];
+            return results.Length == 0 ? default : results[0];
         }
-
-        await indexTable.Func(functionContext, ct);
-        var results = stack.GetBuffer()[newFrame.ReturnBase..];
-        var result = results.Length == 0 ? default : results[0];
-        state.PopCallStackFrameWithStackPop();
-        return result;
+        catch (Exception exception)
+            when (state.ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+        {
+            throw await state.HandleErrorAsync(exception, ct);
+        }
+        finally
+        {
+            if (previousHandler != 0)
+                state.ErrorHandlerIndex = previousHandler;
+            if (framePushed)
+                state.PopCallStackFrameWithStackPop(top);
+            else
+                stack.PopUntil(top);
+            state.ExitExecution(entered);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2130,35 +2339,28 @@ public static partial class LuaVirtualMachine
         out bool doRestart
     )
     {
-        var targetTable = table;
         const int MAX_LOOP = 100;
         doRestart = false;
-        var skip = targetTable.Type == LuaValueType.Table;
+        var skip = table.Type == LuaValueType.Table;
         for (var i = 0; i < MAX_LOOP; i++)
         {
+            var targetTable = table;
             if (table.TryReadTable(out var luaTable))
             {
-                targetTable = luaTable;
                 ref var valueRef = ref skip
                     ? ref Unsafe.NullRef<LuaValue>()
-                    : ref luaTable.FindValue(key);
+                    : ref luaTable.FindValueForWrite(key);
                 skip = false;
                 if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type != LuaValueType.Nil)
                 {
-                    valueRef = value;
+                    luaTable.SetExistingValue(key, ref valueRef, value);
                     return true;
                 }
 
                 var metatable = luaTable.Metatable;
                 if (metatable == null || !metatable.TryGetValue(Metamethods.NewIndex, out table))
                 {
-                    if (Unsafe.IsNullRef(ref valueRef))
-                    {
-                        luaTable[key] = value;
-                        return true;
-                    }
-
-                    valueRef = value;
+                    luaTable[key] = value;
                     return true;
                 }
 
@@ -2181,7 +2383,7 @@ public static partial class LuaVirtualMachine
             Function:
             if (table.TryReadFunction(out var function))
             {
-                context.PostOperation = PostOperationType.Nop;
+                context.PostOperation = PostOperationType.DiscardResults;
                 return CallSetTableFunc(targetTable, function, key, value, context, out doRestart);
             }
         }
@@ -2236,16 +2438,19 @@ public static partial class LuaVirtualMachine
         doRestart = false;
         var state = context.State;
         var stack = state.Stack;
+        var newBase = stack.Count;
         stack.Push(table);
         stack.Push(key);
         stack.Push(value);
-        var newFrame = newIndexFunction.CreateNewFrame(context, stack.Count - 3);
+        var (argCount, varArgCount) = PrepareForFunctionCall(state, newIndexFunction, newBase);
+        newBase += varArgCount;
+        var newFrame = newIndexFunction.CreateNewFrame(context, newBase, newBase, varArgCount);
 
         context.State.PushCallStackFrame(newFrame);
         if (context.State.CallOrReturnHookMask.Value != 0 && !context.State.IsInHook)
         {
-            context.PostOperation = PostOperationType.Nop;
-            context.Task = ExecuteCallHook(context, newFrame, 3);
+            context.PostOperation = PostOperationType.DiscardResults;
+            context.Task = ExecuteCallHook(context, newFrame, argCount);
             doRestart = false;
             return false;
         }
@@ -2261,14 +2466,14 @@ public static partial class LuaVirtualMachine
             new()
             {
                 State = state,
-                ArgumentCount = 3,
+                ArgumentCount = argCount,
                 ReturnFrameBase = newFrame.ReturnBase,
             },
             context.CancellationToken
         );
         if (!task.IsCompleted)
         {
-            context.PostOperation = PostOperationType.Nop;
+            context.PostOperation = PostOperationType.DiscardResults;
             context.Task = task;
             return false;
         }
@@ -2283,37 +2488,31 @@ public static partial class LuaVirtualMachine
         LuaValue table,
         LuaValue key,
         LuaValue value,
-        CancellationToken ct
+        CancellationToken ct,
+        bool isHostCall = false
     )
     {
-        var targetTable = table;
         const int MAX_LOOP = 100;
-        var skip = targetTable.Type == LuaValueType.Table;
+        var skip = table.Type == LuaValueType.Table;
         for (var i = 0; i < MAX_LOOP; i++)
         {
+            var targetTable = table;
             if (table.TryReadTable(out var luaTable))
             {
-                targetTable = luaTable;
                 ref var valueRef = ref skip
                     ? ref Unsafe.NullRef<LuaValue>()
-                    : ref luaTable.FindValue(key);
+                    : ref luaTable.FindValueForWrite(key);
                 skip = false;
                 if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type != LuaValueType.Nil)
                 {
-                    valueRef = value;
+                    luaTable.SetExistingValue(key, ref valueRef, value);
                     return default;
                 }
 
                 var metatable = luaTable.Metatable;
                 if (metatable == null || !metatable.TryGetValue(Metamethods.NewIndex, out table))
                 {
-                    if (Unsafe.IsNullRef(ref valueRef))
-                    {
-                        luaTable[key] = value;
-                        return default;
-                    }
-
-                    valueRef = value;
+                    luaTable[key] = value;
                     return default;
                 }
 
@@ -2336,7 +2535,7 @@ public static partial class LuaVirtualMachine
             Function:
             if (table.TryReadFunction(out var function))
             {
-                return CallSetTableFunc(state, function, targetTable, key, value, ct);
+                return CallSetTableFunc(state, function, targetTable, key, value, ct, isHostCall);
             }
         }
 
@@ -2351,38 +2550,64 @@ public static partial class LuaVirtualMachine
         LuaValue table,
         LuaValue key,
         LuaValue value,
-        CancellationToken ct
+        CancellationToken ct,
+        bool isHostCall
     )
     {
         var stack = state.Stack;
         var top = stack.Count;
-        stack.Push(table);
-        stack.Push(key);
-        stack.Push(value);
-        var varArgCount = newIndexFunction.GetVariableArgumentCount(3);
+        var framePushed = false;
+        var entered = state.EnterExecution();
+        var previousHandler = isHostCall ? state.ErrorHandlerIndex : 0;
+        if (previousHandler != 0)
+            state.ErrorHandlerIndex = 0;
+        try
+        {
+            stack.Push(table);
+            stack.Push(key);
+            stack.Push(value);
+            var (argCount, varArgCount) = PrepareForFunctionCall(state, newIndexFunction, top);
 
-        var newFrame = new CallStackFrame
-        {
-            Base = state.Stack.Count - 3 + varArgCount,
-            VariableArgumentCount = varArgCount,
-            Function = newIndexFunction,
-            ReturnBase = top,
-        };
+            var newFrame = new CallStackFrame
+            {
+                Base = top + varArgCount,
+                VariableArgumentCount = varArgCount,
+                Function = newIndexFunction,
+                ReturnBase = top,
+            };
 
-        state.PushCallStackFrame(newFrame);
-        var functionContext = new LuaFunctionExecutionContext
-        {
-            State = state,
-            ArgumentCount = 3,
-            ReturnFrameBase = top,
-        };
-        if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
-        {
-            await ExecuteCallHook(functionContext, ct);
+            state.PushCallStackFrame(newFrame);
+            framePushed = true;
+            var functionContext = new LuaFunctionExecutionContext
+            {
+                State = state,
+                ArgumentCount = argCount,
+                ReturnFrameBase = top,
+            };
+            if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
+            {
+                await ExecuteCallHook(functionContext, ct);
+            }
+            else
+            {
+                await newIndexFunction.Func(functionContext, ct);
+            }
         }
-
-        await newIndexFunction.Func(functionContext, ct);
-        state.PopCallStackFrameWithStackPop();
+        catch (Exception exception)
+            when (state.ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+        {
+            throw await state.HandleErrorAsync(exception, ct);
+        }
+        finally
+        {
+            if (previousHandler != 0)
+                state.ErrorHandlerIndex = previousHandler;
+            if (framePushed)
+                state.PopCallStackFrameWithStackPop(top);
+            else
+                stack.PopUntil(top);
+            state.ExitExecution(entered);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2403,31 +2628,7 @@ public static partial class LuaVirtualMachine
         {
             var stack = context.Stack;
             var newBase = stack.Count;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
-            {
-                if (
-                    metamethod.TryGetMetamethod(
-                        context.GlobalState,
-                        Metamethods.Call,
-                        out metamethod
-                    ) && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(
-                        GetstateWithCurrentPc(context),
-                        "call",
-                        metamethod
-                    );
-                }
-            }
-
-            stack.Push(vb);
-            stack.Push(vc);
+            var func = PrepareOperationMetamethod(context.State, metamethod, vb, vc, context);
             var (argCount, variableArgumentCount) = PrepareForFunctionCall(
                 context.State,
                 func,
@@ -2469,13 +2670,12 @@ public static partial class LuaVirtualMachine
                 return false;
             }
 
+            var resultCount = task.GetAwaiter().GetResult();
             var destIndex = context.Instruction.A + context.FrameBase;
             if (newFrame.ReturnBase != destIndex)
             {
                 stack.Get(destIndex) =
-                    task.GetAwaiter().GetResult() != 0
-                        ? stack.FastGet(newFrame.ReturnBase)
-                        : default;
+                    resultCount != 0 ? stack.FastGet(newFrame.ReturnBase) : default;
             }
 
             stack.PopUntil(Math.Max(destIndex + 1, newFrame.Base - newFrame.VariableArgumentCount));
@@ -2494,8 +2694,7 @@ public static partial class LuaVirtualMachine
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    internal static async ValueTask<LuaValue> ExecuteBinaryOperationMetaMethod(
+    internal static ValueTask<LuaValue> ExecuteBinaryOperationMetaMethod(
         LuaState state,
         LuaValue vb,
         LuaValue vc,
@@ -2503,71 +2702,26 @@ public static partial class LuaVirtualMachine
         CancellationToken ct
     )
     {
-        var (name, description) = opCode.GetNameAndDescription();
-
-        if (
-            vb.TryGetMetamethod(state.GlobalState, name, out var metamethod)
-            || vc.TryGetMetamethod(state.GlobalState, name, out metamethod)
-        )
+        try
         {
-            var stack = state.Stack;
-            var newBase = stack.Count;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
+            var (name, description) = opCode.GetNameAndDescription();
+
+            if (
+                vb.TryGetMetamethod(state.GlobalState, name, out var metamethod)
+                || vc.TryGetMetamethod(state.GlobalState, name, out metamethod)
+            )
             {
-                if (
-                    metamethod.TryGetMetamethod(state.GlobalState, Metamethods.Call, out metamethod)
-                    && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(state, "call", metamethod);
-                }
+                return InvokeOperationMetamethod(state, metamethod, vb, vc, ct, isHostCall: true);
             }
 
-            stack.Push(vb);
-            stack.Push(vc);
-            var (argCount, variableArgumentCount) = PrepareForFunctionCall(state, func, newBase);
-            newBase += variableArgumentCount;
-
-            var newFrame = new CallStackFrame
-            {
-                Base = newBase,
-                VariableArgumentCount = variableArgumentCount,
-                Function = func,
-                ReturnBase = newBase,
-            };
-
-            state.PushCallStackFrame(newFrame);
-            try
-            {
-                var functionContext = new LuaFunctionExecutionContext
-                {
-                    State = state,
-                    ArgumentCount = argCount,
-                    ReturnFrameBase = newBase,
-                };
-                if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
-                {
-                    await ExecuteCallHook(functionContext, ct);
-                }
-
-                await func.Func(functionContext, ct);
-                var results = stack.AsSpan()[newFrame.ReturnBase..];
-                var result = results.Length == 0 ? default : results[0];
-                return result;
-            }
-            finally
-            {
-                state.PopCallStackFrameWithStackPop();
-            }
+            LuaRuntimeException.AttemptInvalidOperation(state, description, vb, vc);
+            return default;
         }
-
-        LuaRuntimeException.AttemptInvalidOperation(state, description, vb, vc);
-        return default;
+        catch (Exception exception)
+        {
+            // Match the async entry point's faulted-ValueTask behavior.
+            return new(Task.FromException<LuaValue>(exception));
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2584,31 +2738,7 @@ public static partial class LuaVirtualMachine
         if (vb.TryGetMetamethod(context.GlobalState, name, out var metamethod))
         {
             var newBase = stack.Count;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
-            {
-                if (
-                    metamethod.TryGetMetamethod(
-                        context.GlobalState,
-                        Metamethods.Call,
-                        out metamethod
-                    ) && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(
-                        GetstateWithCurrentPc(context),
-                        "call",
-                        metamethod
-                    );
-                }
-            }
-
-            stack.Push(vb);
-            stack.Push(vb);
+            var func = PrepareOperationMetamethod(context.State, metamethod, vb, vb, context);
             var (argCount, variableArgumentCount) = PrepareForFunctionCall(
                 context.State,
                 func,
@@ -2651,13 +2781,12 @@ public static partial class LuaVirtualMachine
                 return false;
             }
 
+            var resultCount = task.GetAwaiter().GetResult();
             var destIndex = context.Instruction.A + context.FrameBase;
             if (newFrame.ReturnBase != destIndex)
             {
                 stack.Get(destIndex) =
-                    task.GetAwaiter().GetResult() != 0
-                        ? stack.FastGet(newFrame.ReturnBase)
-                        : default;
+                    resultCount != 0 ? stack.FastGet(newFrame.ReturnBase) : default;
             }
 
             stack.PopUntil(Math.Max(destIndex + 1, newFrame.Base - newFrame.VariableArgumentCount));
@@ -2683,82 +2812,175 @@ public static partial class LuaVirtualMachine
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    internal static async ValueTask<LuaValue> ExecuteUnaryOperationMetaMethod(
+    internal static ValueTask<LuaValue> ExecuteUnaryOperationMetaMethod(
         LuaState state,
         LuaValue vb,
         OpCode opCode,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool isHostCall
     )
     {
-        state.ThrowIfCancellationRequested(cancellationToken);
-
-        var (name, description) = opCode.GetNameAndDescription();
-
-        if (vb.TryGetMetamethod(state.GlobalState, name, out var metamethod))
+        try
         {
-            var stack = state.Stack;
-            var newBase = stack.Count;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
+            state.ThrowIfCancellationRequested(cancellationToken);
+
+            var (name, description) = opCode.GetNameAndDescription();
+
+            if (vb.TryGetMetamethod(state.GlobalState, name, out var metamethod))
             {
-                if (
-                    metamethod.TryGetMetamethod(state.GlobalState, Metamethods.Call, out metamethod)
-                    && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(state, "call", metamethod);
-                }
+                return InvokeOperationMetamethod(
+                    state,
+                    metamethod,
+                    vb,
+                    vb,
+                    cancellationToken,
+                    isHostCall
+                );
             }
 
-            stack.Push(vb);
-            stack.Push(vb);
-            var (argCount, variableArgumentCount) = PrepareForFunctionCall(state, func, newBase);
-            newBase += variableArgumentCount;
-            var newFrame = new CallStackFrame
+            if (opCode == OpCode.Len && vb.TryReadTable(out var table))
+                return new(table.ArrayLength);
+
+            LuaRuntimeException.AttemptInvalidOperation(state, description, vb);
+            return default;
+        }
+        catch (Exception exception)
+        {
+            // Match the async entry point's faulted-ValueTask behavior.
+            return new(Task.FromException<LuaValue>(exception));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static LuaFunction PrepareOperationMetamethod(
+        LuaState state,
+        LuaValue metamethod,
+        LuaValue left,
+        LuaValue right,
+        VirtualMachineExecutionContext? context = null
+    )
+    {
+        var stack = state.Stack;
+        var callable = metamethod;
+        if (!metamethod.TryReadFunction(out var function))
+        {
+            if (
+                !metamethod.TryGetMetamethod(state.GlobalState, Metamethods.Call, out metamethod)
+                || !metamethod.TryReadFunction(out function)
+            )
+                LuaRuntimeException.AttemptInvalidOperation(
+                    context == null ? state : GetstateWithCurrentPc(context),
+                    "call",
+                    metamethod
+                );
+            stack.PushRange(callable, left, right);
+        }
+        else
+            stack.PushRange(left, right);
+
+        return function;
+    }
+
+    static ValueTask<LuaValue> InvokeOperationMetamethod(
+        LuaState state,
+        LuaValue metamethod,
+        LuaValue left,
+        LuaValue right,
+        CancellationToken cancellationToken,
+        bool isHostCall
+    )
+    {
+        var top = state.Stack.Count;
+        var function = PrepareOperationMetamethod(state, metamethod, left, right);
+        return InvokeOperationMetamethod(state, function, top, cancellationToken, isHostCall);
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<LuaValue> InvokeOperationMetamethod(
+        LuaState state,
+        LuaFunction function,
+        int top,
+        CancellationToken cancellationToken,
+        bool isHostCall
+    )
+    {
+        var stack = state.Stack;
+        var framePushed = false;
+        var entered = state.EnterExecution();
+        var previousHandler = isHostCall ? state.ErrorHandlerIndex : 0;
+        if (previousHandler != 0)
+            state.ErrorHandlerIndex = 0;
+        try
+        {
+            state.ThrowIfCancellationRequested(cancellationToken);
+            var (argumentCount, variableArgumentCount) = PrepareForFunctionCall(
+                state,
+                function,
+                top
+            );
+            var frame = new CallStackFrame
             {
-                Base = newBase,
+                Base = top + variableArgumentCount,
+                ReturnBase = top,
                 VariableArgumentCount = variableArgumentCount,
-                Function = func,
-                ReturnBase = newBase,
+                Function = function,
             };
-
-            state.PushCallStackFrame(newFrame);
-            try
+            state.PushCallStackFrame(frame);
+            framePushed = true;
+            var functionContext = new LuaFunctionExecutionContext
             {
-                var functionContext = new LuaFunctionExecutionContext
-                {
-                    State = state,
-                    ArgumentCount = argCount,
-                    ReturnFrameBase = newBase,
-                };
-                if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
-                {
-                    await ExecuteCallHook(functionContext, cancellationToken);
-                }
-                else
-                {
-                    await func.Func(functionContext, cancellationToken);
-                }
+                State = state,
+                ArgumentCount = argumentCount,
+                ReturnFrameBase = top,
+            };
+            if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
+                await ExecuteCallHook(functionContext, cancellationToken);
+            else
+                await function.Func(functionContext, cancellationToken);
+            state.ThrowIfCancellationRequested(cancellationToken);
+            return stack.Count > top ? stack.Get(top) : default;
+        }
+        catch (Exception exception)
+            when (state.ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+        {
+            throw await state.HandleErrorAsync(exception, cancellationToken);
+        }
+        finally
+        {
+            if (previousHandler != 0)
+                state.ErrorHandlerIndex = previousHandler;
+            if (framePushed)
+                state.PopCallStackFrameWithStackPop(top);
+            else
+                stack.PopUntil(top);
+            state.ExitExecution(entered);
+        }
+    }
 
-                state.ThrowIfCancellationRequested(cancellationToken);
-                var results = stack.AsSpan()[newFrame.ReturnBase..];
-                var result = results.Length == 0 ? default : results[0];
-                results.Clear();
-                return result;
-            }
-            finally
-            {
-                state.PopCallStackFrameWithStackPop();
-            }
+    static bool TryGetCompareMetamethod(
+        LuaGlobalState state,
+        LuaValue left,
+        LuaValue right,
+        string name,
+        out LuaValue metamethod
+    )
+    {
+        if (name == Metamethods.Eq)
+        {
+            metamethod = default;
+            return left.Type == right.Type
+                && left.Type is LuaValueType.Table or LuaValueType.UserData
+                && state.TryGetMetatable(left, out var leftMetatable)
+                && leftMetatable.TryGetValue(name, out metamethod)
+                && state.TryGetMetatable(right, out var rightMetatable)
+                && (
+                    leftMetatable == rightMetatable
+                    || rightMetatable.TryGetValue(name, out var other) && metamethod == other
+                );
         }
 
-        LuaRuntimeException.AttemptInvalidOperation(state, description, vb);
-        return default;
+        return left.TryGetMetamethod(state, name, out metamethod)
+            || right.TryGetMetamethod(state, name, out metamethod);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2774,41 +2996,14 @@ public static partial class LuaVirtualMachine
         doRestart = false;
         var reverseLe = false;
         ReCheck:
-        if (
-            vb.TryGetMetamethod(context.GlobalState, name, out var metamethod)
-            || vc.TryGetMetamethod(context.GlobalState, name, out metamethod)
-        )
+        if (TryGetCompareMetamethod(context.GlobalState, vb, vc, name, out var metamethod))
         {
             var stack = context.Stack;
-            var argCount = 2;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
-            {
-                if (
-                    metamethod.TryGetMetamethod(
-                        context.GlobalState,
-                        Metamethods.Call,
-                        out metamethod
-                    ) && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                    argCount++;
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(
-                        GetstateWithCurrentPc(context),
-                        "call",
-                        metamethod
-                    );
-                }
-            }
-
-            stack.Push(vb);
-            stack.Push(vc);
-            var varArgCount = func.GetVariableArgumentCount(argCount);
-            var newFrame = func.CreateNewFrame(context, stack.Count - argCount + varArgCount);
+            var newBase = stack.Count;
+            var func = PrepareOperationMetamethod(context.State, metamethod, vb, vc, context);
+            var (argCount, varArgCount) = PrepareForFunctionCall(context.State, func, newBase);
+            newBase += varArgCount;
+            var newFrame = func.CreateNewFrame(context, newBase, newBase, varArgCount);
             if (reverseLe)
             {
                 newFrame.Flags |= CallStackFrameFlags.ReversedLe;
@@ -2847,6 +3042,7 @@ public static partial class LuaVirtualMachine
                 return false;
             }
 
+            task.GetAwaiter().GetResult();
             var results = stack.AsSpan()[newFrame.ReturnBase..];
             var compareResult = results.Length > 0 && results[0].ToBoolean();
             compareResult = reverseLe ? !compareResult : compareResult;
@@ -2855,7 +3051,7 @@ public static partial class LuaVirtualMachine
                 context.Pc++;
             }
 
-            stack.PopUntil(newFrame.Base - newFrame.VariableArgumentCount + 1);
+            stack.PopUntil(newFrame.Base - newFrame.VariableArgumentCount);
             context.State.PopCallStackFrame();
 
             return true;
@@ -2901,7 +3097,8 @@ public static partial class LuaVirtualMachine
         LuaValue vb,
         LuaValue vc,
         OpCode opCode,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool isHostCall
     )
     {
         state.ThrowIfCancellationRequested(cancellationToken);
@@ -2909,69 +3106,17 @@ public static partial class LuaVirtualMachine
         var (name, description) = opCode.GetNameAndDescription();
         var reverseLe = false;
         ReCheck:
-        if (
-            vb.TryGetMetamethod(state.GlobalState, name, out var metamethod)
-            || vc.TryGetMetamethod(state.GlobalState, name, out metamethod)
-        )
+        if (TryGetCompareMetamethod(state.GlobalState, vb, vc, name, out var metamethod))
         {
-            var stack = state.Stack;
-            var newBase = stack.Count;
-            var callable = metamethod;
-            if (!metamethod.TryReadFunction(out var func))
-            {
-                if (
-                    metamethod.TryGetMetamethod(state.GlobalState, Metamethods.Call, out metamethod)
-                    && metamethod.TryReadFunction(out func)
-                )
-                {
-                    stack.Push(callable);
-                }
-                else
-                {
-                    LuaRuntimeException.AttemptInvalidOperation(state, "call", metamethod);
-                }
-            }
-
-            stack.Push(vb);
-            stack.Push(vc);
-            var (argCount, variableArgumentCount) = PrepareForFunctionCall(state, func, newBase);
-            newBase += variableArgumentCount;
-            var newFrame = new CallStackFrame
-            {
-                Base = newBase,
-                VariableArgumentCount = variableArgumentCount,
-                Function = func,
-                ReturnBase = newBase,
-            };
-
-            state.PushCallStackFrame(newFrame);
-            try
-            {
-                var functionContext = new LuaFunctionExecutionContext
-                {
-                    State = state,
-                    ArgumentCount = argCount,
-                    ReturnFrameBase = newBase,
-                };
-                if (state.CallOrReturnHookMask.Value != 0 && !state.IsInHook)
-                {
-                    await ExecuteCallHook(functionContext, cancellationToken);
-                }
-                else
-                {
-                    await func.Func(functionContext, cancellationToken);
-                }
-
-                state.ThrowIfCancellationRequested(cancellationToken);
-                var results = stack.AsSpan()[newFrame.ReturnBase..];
-                var result = results.Length == 0 ? default : results[0];
-                results.Clear();
-                return result.ToBoolean();
-            }
-            finally
-            {
-                state.PopCallStackFrame();
-            }
+            var result = await InvokeOperationMetamethod(
+                state,
+                metamethod,
+                vb,
+                vc,
+                cancellationToken,
+                isHostCall
+            );
+            return reverseLe ? !result.ToBoolean() : result.ToBoolean();
         }
 
         if (opCode == OpCode.Le && !reverseLe)
@@ -3050,7 +3195,7 @@ public static partial class LuaVirtualMachine
         var argumentCount = instruction.B - 1;
         if (argumentCount == -1)
         {
-            argumentCount = (ushort)(state.Stack.Count - newBase);
+            argumentCount = state.Stack.Count - newBase;
         }
         else
         {
@@ -3062,7 +3207,7 @@ public static partial class LuaVirtualMachine
             state.Stack.SetTop(newBase + argumentCount);
         }
 
-        var variableArgumentCount = function.GetVariableArgumentCount(argumentCount);
+        var variableArgumentCount = function.GetArgumentAdjustment(argumentCount);
 
         if (variableArgumentCount < 0)
         {
@@ -3088,7 +3233,7 @@ public static partial class LuaVirtualMachine
     {
         var argumentCount = (int)(state.Stack.Count - newBase);
 
-        var variableArgumentCount = function.GetVariableArgumentCount(argumentCount);
+        var variableArgumentCount = function.GetArgumentAdjustment(argumentCount);
 
         if (variableArgumentCount < 0)
         {
@@ -3119,7 +3264,7 @@ public static partial class LuaVirtualMachine
         var argumentCount = instruction.B - 1;
         if (instruction.B == 0)
         {
-            argumentCount = (ushort)(stack.Count - newBase);
+            argumentCount = stack.Count - newBase;
         }
         else
         {
@@ -3131,9 +3276,9 @@ public static partial class LuaVirtualMachine
             state.Stack.SetTop(newBase + argumentCount);
         }
 
-        // In the case of tailcall, the local variables of the caller are immediately discarded, so there is no need to retain them.
-        // Therefore, a call can be made without allocating new registers.
-        var currentBase = state.GetCurrentFrame().Base;
+        // Reuse the caller's entire argument area, including its vararg prefix.
+        ref readonly var currentFrame = ref state.GetCurrentFrame();
+        var currentBase = currentFrame.Base - currentFrame.VariableArgumentCount;
         {
             var stackBuffer = stack.GetBuffer();
             if (argumentCount > 0)
@@ -3146,10 +3291,16 @@ public static partial class LuaVirtualMachine
             newBase = currentBase;
         }
 
-        var variableArgumentCount = function.GetVariableArgumentCount(argumentCount);
+        var variableArgumentCount = function.GetArgumentAdjustment(argumentCount);
 
-        if (variableArgumentCount <= 0)
+        if (variableArgumentCount == 0)
+            return (argumentCount, 0);
+
+        if (variableArgumentCount < 0)
         {
+            stack.PopUntil(newBase + argumentCount);
+            argumentCount -= variableArgumentCount;
+            stack.SetTop(newBase + argumentCount);
             return (argumentCount, 0);
         }
 

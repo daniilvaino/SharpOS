@@ -530,6 +530,8 @@
     <Compile Include="$(MSBuildThisFileDirectory)SystemString.Span.cs" Link="std\SystemString.Span.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)SystemString.cs" Link="std\SystemString.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Half.cs" Link="std\Half.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Int128.cs" Link="std\Int128.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)UInt128.cs" Link="std\UInt128.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Bcl\BitConverter.TryWriteBytes.cs" Link="std\Bcl\BitConverter.TryWriteBytes.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Bcl\Range.cs" Link="std\Bcl\Range.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Bcl\Lazy.cs" Link="std\Bcl\Lazy.cs" />

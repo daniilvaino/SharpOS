@@ -135,6 +135,19 @@ namespace System
             return (long)high - ((a >> 63) & b) - ((b >> 63) & a);
         }
 
+        // BCL Math.BigMul(ulong, ulong) / (long, long): the full 128-bit product, verbatim.
+        public static UInt128 BigMul(ulong a, ulong b)
+        {
+            ulong high = BigMul(a, b, out ulong low);
+            return new UInt128(high, low);
+        }
+
+        public static Int128 BigMul(long a, long b)
+        {
+            long high = BigMul(a, b, out long low);
+            return new Int128((ulong)high, (ulong)low);
+        }
+
         // ---- DivRem ----
         public static int DivRem(int a, int b, out int result)
         {

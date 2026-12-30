@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Lua.Internal;
+using Lua.Internal.CompilerServices;
 using Lua.Runtime;
 
 namespace Lua;
@@ -63,7 +64,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                 }
                 else if (t == typeof(int))
                 {
-                    if (!MathEx.IsInteger(value))
+                    if (!MathEx.IsInteger(value) || value < int.MinValue || value > int.MaxValue)
                     {
                         break;
                     }
@@ -74,7 +75,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                 }
                 else if (t == typeof(long))
                 {
-                    if (!MathEx.IsInteger(value))
+                    // The upper bound is exclusive: long.MaxValue rounds to 2^63 as a double.
+                    if (
+                        !MathEx.IsInteger(value)
+                        || value < long.MinValue
+                        || value >= 9223372036854775808d
+                    )
                     {
                         break;
                     }
@@ -85,23 +91,23 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                 }
                 else if (t == typeof(uint))
                 {
-                    if (!MathEx.IsInteger(value))
+                    if (!MathEx.IsInteger(value) || value < 0 || value > uint.MaxValue)
                     {
                         break;
                     }
 
-                    var v = checked((uint)value);
+                    var v = (uint)value;
                     result = Unsafe.As<uint, T>(ref v);
                     return true;
                 }
                 else if (t == typeof(ulong))
                 {
-                    if (!MathEx.IsInteger(value))
+                    if (!MathEx.IsInteger(value) || value < 0 || value >= 18446744073709551616d)
                     {
                         break;
                     }
 
-                    var v = checked((ulong)value);
+                    var v = (ulong)value;
                     result = Unsafe.As<ulong, T>(ref v);
                     return true;
                 }
@@ -123,7 +129,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                 }
                 else if (t == typeof(object))
                 {
-                    result = (T)(object)value;
+                    result = (T)(object)(value != 0);
                     return true;
                 }
                 else
@@ -152,10 +158,15 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                     break;
                 }
             case LuaValueType.Function:
-                if (t == typeof(LuaFunction) || t.IsSubclassOf(typeof(LuaFunction)))
+                if (t == typeof(LuaFunction))
                 {
                     var v = referenceValue!;
                     result = Unsafe.As<object, T>(ref v);
+                    return true;
+                }
+                else if (t.IsSubclassOf(typeof(LuaFunction)) && referenceValue is T function)
+                {
+                    result = function;
                     return true;
                 }
                 else if (t == typeof(object))
@@ -360,13 +371,18 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         }
 
         var str = Unsafe.As<string>(referenceValue!);
-        var span = str.AsSpan().Trim();
-        if (span.Length == 0)
+        var span = str.AsSpan();
+        if (!span.IsEmpty && (span[0] <= ' ' || span[^1] <= ' '))
+            span = span.Trim(" \f\n\r\t\v");
+        // .NET's parser accepts trailing NULs, Unicode whitespace and named
+        // infinities/NaNs. A Lua numeral must end with a hex digit or decimal point.
+        if (span.Length == 0 || !(StringHelper.IsDigit(span[^1]) || span[^1] == '.'))
         {
             result = default!;
             return false;
         }
 
+        var numberText = span;
         var sign = 1;
         var first = span[0];
         if (first is '+')
@@ -378,6 +394,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         {
             sign = -1;
             span = span[1..];
+        }
+
+        if (span.IsEmpty || !(span[0] is >= '0' and <= '9' or '.'))
+        {
+            result = default;
+            return false;
         }
 
         if (span.Length > 2 && span[0] is '0' && span[1] is 'x' or 'X')
@@ -398,7 +420,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         else
         {
             return double.TryParse(
-                str,
+                numberText,
                 NumberStyles.Float,
                 CultureInfo.InvariantCulture,
                 out result
@@ -594,9 +616,11 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return Type switch
         {
             LuaValueType.Nil => 0,
-            LuaValueType.Boolean or LuaValueType.Number => value.GetHashCode(),
+            LuaValueType.Boolean => value.GetHashCode(),
+            // Double's hash leaves low bits constant for many integer keys.
+            LuaValueType.Number => HashCode.Combine(value),
             LuaValueType.String => Unsafe.As<string>(referenceValue)!.GetHashCode(),
-            _ => referenceValue!.GetHashCode(),
+            _ => RuntimeHelpers.GetHashCode(referenceValue!),
         };
     }
 
@@ -664,6 +688,9 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             _ => "",
         };
     }
+
+    internal string ToLuaString(LuaNumberFormat format) =>
+        Type == LuaValueType.Number ? NumberFormatter.Format(value, format) : ToString();
 
     public string TypeToString()
     {
@@ -743,20 +770,48 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         if (this.TryGetMetamethod(context.GlobalState, Metamethods.ToString, out var metamethod))
         {
-            var stack = context.State.Stack;
-            stack.Push(metamethod);
-            stack.Push(this);
-            return LuaVirtualMachine.Call(
-                context.State,
-                stack.Count - 2,
-                stack.Count - 2,
-                cancellationToken
-            );
+            return CallMetamethodAsync(context.State, metamethod, this, cancellationToken);
         }
         else
         {
-            context.State.Stack.Push(ToString());
-            return default;
+            context.State.Stack.Push(ToLuaString(context.State.Platform.NumberFormat));
+            return new(1);
+        }
+
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        static async ValueTask<int> CallMetamethodAsync(
+            LuaState state,
+            LuaValue metamethod,
+            LuaValue value,
+            CancellationToken cancellationToken
+        )
+        {
+            var stack = state.Stack;
+            var top = stack.Count;
+            state.NonYieldableCallCount++;
+            try
+            {
+                stack.Push(metamethod);
+                stack.Push(value);
+                var count = await LuaVirtualMachine.Call(state, top, top, cancellationToken);
+                var result = count > 0 ? stack.Get(top) : Nil;
+                stack.SetTop(top + 1);
+                // Lua 5.2 converts a numeric __tostring result to text.
+                stack.FastGet(top) =
+                    result.Type == LuaValueType.Number
+                        ? new LuaValue(result.ToLuaString(state.Platform.NumberFormat))
+                        : result;
+                return 1;
+            }
+            catch
+            {
+                stack.PopUntil(top);
+                throw;
+            }
+            finally
+            {
+                state.NonYieldableCallCount--;
+            }
         }
     }
 }

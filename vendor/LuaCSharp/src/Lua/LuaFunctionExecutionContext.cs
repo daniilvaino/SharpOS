@@ -63,36 +63,49 @@ public readonly record struct LuaFunctionExecutionContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T GetArgument<T>(int index)
     {
-        ThrowIfArgumentNotExists(index);
+        if (ArgumentCount <= index)
+            ThrowMissingArgument<T>(index);
+        return ReadArgument<T>(index, in Arguments[index]);
+    }
 
-        var arg = Arguments[index];
-        if (!arg.TryRead<T>(out var argValue))
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void ThrowMissingArgument<T>(int index)
+    {
+        // Lua reports an absent argument as "got no value", unlike an explicit nil, which keeps the
+        // "expected, got nil" wording.
+        var type = typeof(T);
+        var name = LuaValue.TryGetLuaValueType(type, out var valueType)
+            ? LuaValue.ToString(valueType)
+            : type.Name;
+        LuaRuntimeException.BadArgument(State, index + 1, $"{name} expected, got no value");
+    }
+
+    // Lua library strings accept numbers; typed C# arguments remain strict.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal string GetStringArgument(int index)
+    {
+        if (ArgumentCount <= index)
+            ThrowMissingArgument<string>(index);
+        var argument = Arguments[index];
+        if (argument.TryReadString(out var text))
+            return text;
+        if (argument.Type == LuaValueType.Number)
         {
-            var t = typeof(T);
-            if ((t == typeof(int) || t == typeof(long)) && arg.TryReadNumber(out _))
-            {
-                LuaRuntimeException.BadArgumentNumberIsNotInteger(State, index + 1);
-            }
-            else if (LuaValue.TryGetLuaValueType(t, out var type))
-            {
-                LuaRuntimeException.BadArgument(State, index + 1, type, arg.Type);
-            }
-            else if (arg.Type is LuaValueType.UserData or LuaValueType.LightUserData)
-            {
-                LuaRuntimeException.BadArgument(
-                    State,
-                    index + 1,
-                    t.Name,
-                    arg.UnsafeRead<object>()?.GetType().ToString() ?? "userdata: 0"
-                );
-            }
-            else
-            {
-                LuaRuntimeException.BadArgument(State, index + 1, t.Name, arg.TypeToString());
-            }
+            text = argument.ToLuaString(State.Platform.NumberFormat);
+            State.Stack.Get(FrameBase + index) = text;
+            return text;
         }
+        ThrowArgumentError<string>(index, argument);
+        return null!;
+    }
 
-        return argValue;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int GetIntegerArgument(int index)
+    {
+        var number = Math.Truncate(GetArgument<double>(index));
+        if (double.IsNaN(number) || number < int.MinValue || number > int.MaxValue)
+            LuaRuntimeException.BadArgumentNumberIsNotInteger(State, index + 1);
+        return (int)number;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -103,40 +116,65 @@ public readonly record struct LuaFunctionExecutionContext
             return defaultValue;
         }
 
-        var arg = Arguments[index];
+        ref readonly var arg = ref Arguments[index];
 
         if (arg.Type is LuaValueType.Nil)
         {
             return defaultValue;
         }
 
-        if (!arg.TryRead<T>(out var argValue))
+        return ReadArgument<T>(index, arg);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    T ReadArgument<T>(int index, in LuaValue arg)
+    {
+        // Keep number reads inline without expanding generic conversion and
+        // error formatting into every standard library function.
+        if (typeof(T) == typeof(double))
         {
-            var t = typeof(T);
-            if ((t == typeof(int) || t == typeof(long)) && arg.TryReadNumber(out _))
+            if (arg.TryReadDouble(out var number))
             {
-                LuaRuntimeException.BadArgumentNumberIsNotInteger(State, index + 1);
-            }
-            else if (LuaValue.TryGetLuaValueType(t, out var type))
-            {
-                LuaRuntimeException.BadArgument(State, index + 1, type, arg.Type);
-            }
-            else if (arg.Type is LuaValueType.UserData or LuaValueType.LightUserData)
-            {
-                LuaRuntimeException.BadArgument(
-                    State,
-                    index + 1,
-                    t.Name,
-                    arg.UnsafeRead<object>()?.GetType().ToString() ?? "userdata: 0"
-                );
-            }
-            else
-            {
-                LuaRuntimeException.BadArgument(State, index + 1, t.Name, arg.TypeToString());
+                return Unsafe.As<double, T>(ref number);
             }
         }
+        else if (arg.TryRead<T>(out var value))
+        {
+            return value;
+        }
 
-        return argValue;
+        ThrowArgumentError<T>(index, arg);
+        return default!;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void ThrowArgumentError<T>(int index, in LuaValue arg)
+    {
+        var t = typeof(T);
+        if (
+            (t == typeof(int) || t == typeof(long) || t == typeof(uint) || t == typeof(ulong))
+            && arg.TryReadNumber(out _)
+        )
+        {
+            LuaRuntimeException.BadArgumentNumberIsNotInteger(State, index + 1);
+        }
+        else if (LuaValue.TryGetLuaValueType(t, out var type))
+        {
+            LuaRuntimeException.BadArgument(State, index + 1, type, arg.Type);
+        }
+        else if (arg.Type is LuaValueType.UserData or LuaValueType.LightUserData)
+        {
+            LuaRuntimeException.BadArgument(
+                State,
+                index + 1,
+                t.Name,
+                arg.UnsafeRead<object>()?.GetType().ToString() ?? "userdata: 0"
+            );
+        }
+        else
+        {
+            LuaRuntimeException.BadArgument(State, index + 1, t.Name, arg.TypeToString());
+        }
     }
 
     public int Return()
@@ -207,12 +245,9 @@ public readonly record struct LuaFunctionExecutionContext
 
     internal void ThrowBadArgument(int index, string message)
     {
-        LuaRuntimeException.BadArgument(
-            State,
-            index,
-            State.GetCurrentFrame().Function.Name,
-            message
-        );
+        // Callers pass a complete Lua message ("index out of range", "base out of range"); wrapping
+        // it as an "expected, got" pair produced "(select expected, got index out of range)".
+        LuaRuntimeException.BadArgument(State, index, message);
     }
 
     void ThrowIfArgumentNotExists(int index)

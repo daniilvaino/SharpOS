@@ -13,6 +13,9 @@
 //
 // console.log prints its arguments separated by spaces. Errors go to the
 // error stream and the exit code is 1.
+//
+// `--gc-stress N` first: a collection before every N-th allocation, the heap
+// verified around each, freed blocks poisoned (as PipeGen/StressArgs.cs).
 
 using System.Runtime;
 using Okojo.JavaScript;
@@ -36,6 +39,11 @@ internal static unsafe class AppEntry
     private static int Run()
     {
         string[] args = AppHost.Arguments;
+        if (args.Length >= 2 && args[0] == "--gc-stress" && uint.TryParse(args[1], out uint every))
+        {
+            AppGC.EnableStress(every);
+            args = args[2..];
+        }
         if (args.Length == 0) return Interactive();
 
         string source;

@@ -1014,7 +1014,7 @@
     {
       "type": "library",
       "name": "Lua-CSharp",
-      "version": "a97aac88c4de9abbeb412abbecdd34846e41eea7",
+      "version": "0fb05ff0457b7174baec4b546c86d900090f0f5c",
       "supplier": {
         "name": "Yusuke Nakada"
       },
@@ -1041,7 +1041,7 @@
     {
       "type": "library",
       "name": "Okojo",
-      "version": "478ec2d34df6f880e6e8fb2439419cb82c677c19",
+      "version": "f4173296ba41df36a15cdd0d90e01ecead66b120",
       "supplier": {
         "name": "Akito Inoue"
       },

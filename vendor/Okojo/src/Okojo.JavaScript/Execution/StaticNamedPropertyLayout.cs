@@ -12,7 +12,9 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
 {
     private const int LinearEntryLimit = 15;
 
-    private readonly StaticSwissEntryMap? slotInfoByAtom;
+    // Upper bound for slots preallocated from a constructor root's learned instance size.
+    internal const int MaxExpectedSlotCount = 32;
+
     private readonly object transitionLock = new();
     private Dictionary<ulong, StaticNamedPropertyLayout>? transitions;
 
@@ -21,50 +23,45 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
         Dictionary<int, SlotInfo> slotInfoByAtom,
         int storageSlotCount = 0
     )
+        : this(owner, CreateLinearEntries(slotInfoByAtom), storageSlotCount) { }
+
+    private StaticNamedPropertyLayout(JsRealm owner, Entry[] entries, int storageSlotCount)
         : base(
             owner,
-            slotInfoByAtom.Count <= LinearEntryLimit
-                ? NamedPropertyLayoutKind.LinearStatic
-                : NamedPropertyLayoutKind.MapStatic
-        )
-    {
-        StorageSlotCount = storageSlotCount;
-        if (slotInfoByAtom.Count <= LinearEntryLimit)
-        {
-            Entries = CreateLinearEntries(slotInfoByAtom);
-            LiveCount = Entries.Length;
-            return;
-        }
-
-        Entries = CreateLinearEntries(slotInfoByAtom);
-        LiveCount = Entries.Length;
-        this.slotInfoByAtom = new(Entries);
-        UnsafeStaticMap = this.slotInfoByAtom;
-    }
-
-    private StaticNamedPropertyLayout(
-        JsRealm owner,
-        Entry[] entries,
-        int storageSlotCount,
-        bool isMap
-    )
-        : base(
-            owner,
-            isMap ? NamedPropertyLayoutKind.MapStatic : NamedPropertyLayoutKind.LinearStatic
+            entries.Length > LinearEntryLimit
+                ? NamedPropertyLayoutKind.MapStatic
+                : NamedPropertyLayoutKind.LinearStatic
         )
     {
         Entries = entries;
         LiveCount = entries.Length;
         StorageSlotCount = storageSlotCount;
-        if (isMap)
-        {
-            slotInfoByAtom = new(entries);
-            UnsafeStaticMap = slotInfoByAtom;
-        }
+        AtomMask = 0;
+        foreach (ref readonly var entry in entries.AsSpan())
+            AtomMask |= 1UL << entry.Atom;
+        if (Kind == NamedPropertyLayoutKind.MapStatic)
+            UnsafeStaticMap = new(entries);
     }
 
     public int PropertyCount => Entries.Length;
     public int StorageSlotCount { get; }
+
+    /// <summary>
+    /// Constructor-owned transition root this shape descends from, or null for shared roots.
+    /// The root records the largest storage any of its descendants needs, so new instances
+    /// and growing instances can allocate final-size slot arrays (V8-style slack tracking).
+    /// </summary>
+    internal StaticNamedPropertyLayout? SlackRoot { get; private set; }
+
+    /// <summary>Learned slot count for instances under this constructor root.</summary>
+    internal int ExpectedSlotCount { get; private set; }
+
+    internal static StaticNamedPropertyLayout CreateConstructorRoot(JsRealm owner)
+    {
+        var root = new StaticNamedPropertyLayout(owner, Array.Empty<Entry>(), 0);
+        root.SlackRoot = root;
+        return root;
+    }
 
     internal Entry[] UnsafeEntries => Entries;
 
@@ -95,7 +92,7 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
             );
         }
 
-        return CreateFromEntries(Owner, nextEntries, StorageSlotCount);
+        return new(Owner, nextEntries, StorageSlotCount);
     }
 
     internal StaticNamedPropertyLayout RewriteFlags(
@@ -118,7 +115,7 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
             nextEntries[i] = new(entry.Atom, new(entry.SlotInfo.Slot, flags));
         }
 
-        return CreateFromEntries(Owner, nextEntries, StorageSlotCount);
+        return new(Owner, nextEntries, StorageSlotCount);
     }
 
     internal StaticNamedPropertyLayout RebuildExcluding(int excludedAtom)
@@ -140,7 +137,7 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
                     : 1;
         }
 
-        return CreateFromEntries(Owner, nextEntries, slotCursor);
+        return new(Owner, nextEntries, slotCursor);
     }
 
     internal StaticNamedPropertyLayout RebuildReplacingProperty(
@@ -161,7 +158,7 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
                     : 1;
         }
 
-        return CreateFromEntries(Owner, nextEntries, slotCursor);
+        return new(Owner, nextEntries, slotCursor);
     }
 
     internal StaticNamedPropertyLayout AppendNoCollision(
@@ -192,7 +189,7 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
             slotCursor += def.HasTwoValues ? 2 : 1;
         }
 
-        return CreateFromEntries(Owner, nextEntries, slotCursor);
+        return new(Owner, nextEntries, slotCursor);
     }
 
     public bool TryGetSlot(int atom, out int slot)
@@ -250,13 +247,13 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
                 Entries.AsSpan().CopyTo(nextEntries);
 
             nextEntries[Entries.Length] = new(atom, slotInfo);
-            var nextIsMap = nextEntries.Length > LinearEntryLimit;
-            var next = new StaticNamedPropertyLayout(
-                Owner,
-                nextEntries,
-                StorageSlotCount + width,
-                nextIsMap
-            );
+            var next = new StaticNamedPropertyLayout(Owner, nextEntries, StorageSlotCount + width);
+            if (SlackRoot is { } root)
+            {
+                next.SlackRoot = root;
+                if (next.StorageSlotCount > root.ExpectedSlotCount)
+                    root.ExpectedSlotCount = Math.Min(next.StorageSlotCount, MaxExpectedSlotCount);
+            }
 
             this.transitions.Add(transitionKey, next);
             return next;
@@ -266,15 +263,5 @@ public sealed class StaticNamedPropertyLayout : NamedPropertyLayout
     private static ulong MakeTransitionKey(int atom, JsShapePropertyFlags flags)
     {
         return ((ulong)(byte)flags << 32) | (uint)atom;
-    }
-
-    private static StaticNamedPropertyLayout CreateFromEntries(
-        JsRealm owner,
-        Entry[] entries,
-        int storageSlotCount
-    )
-    {
-        var isMap = entries.Length > LinearEntryLimit;
-        return new(owner, entries, storageSlotCount, isMap);
     }
 }

@@ -363,6 +363,7 @@ namespace AotTests
             CheckArrayCasts();
             CheckNumberFormatting();
             CheckDecimal();
+            CheckInt128();
             CheckLibm();
             CheckThreadsAndTasks();
             CheckPreemption();
@@ -873,6 +874,59 @@ namespace AotTests
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static double D2(double x) => x;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static UInt128 U128(UInt128 x) => x;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static Int128 I128(Int128 x) => x;
+
+        // System.Int128 / UInt128 (std-no-runtime/Int128.cs, UInt128.cs) and the
+        // overlap-safe Span<T>.CopyTo. Expected values are .NET's.
+        private static void CheckInt128()
+        {
+            UInt128 max = U128(UInt128.MaxValue);
+            Check("UInt128 MaxValue text", max.ToString() == "340282366920938463463374607431768211455" && max.ToString("X") == "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");
+            Check("Int128 MinValue / MaxValue text", I128(Int128.MinValue).ToString() == "-170141183460469231731687303715884105728"
+                                                     && I128(Int128.MaxValue).ToString() == "170141183460469231731687303715884105727");
+            Check("UInt128 * + past 64 bits", (U128(ulong.MaxValue) * 10 + 5).ToString() == "184467440737095516155");
+            Check("UInt128 / % by a small divisor", (max / 10).ToString() == "34028236692093846346337460743176821145" && max % 10 == 5);
+            UInt128 big = U128(new UInt128(0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210));
+            UInt128 divisor = U128(new UInt128(0x1, 0x0000_0000_0000_0007));
+            Check("UInt128 / % by a 128-bit divisor", (big / divisor) * divisor + big % divisor == big && big % divisor < divisor);
+            Check("UInt128 shifts", (U128(UInt128.One) << 100).ToString() == "1267650600228229401496703205376" && ((U128(UInt128.One) << 100) >> 99) == 2);
+            Check("Int128 negative / %", I128(-5) / 2 == -2 && I128(-5) % 2 == -1 && (I128(-1) >> 127) == -1 && Int128.Abs(I128(-7)) == 7);
+            Check("Math.BigMul(ulong, ulong)", Math.BigMul(ulong.MaxValue, D3(ulong.MaxValue)).ToString() == "340282366920938463426481119284349108225");
+            Check("UInt128 <-> double", (double)(U128(UInt128.One) << 100) == 1.2676506002282294e30 && ((UInt128)D2(1e30)).ToString() == "1000000000000000019884624838656");
+            Check("UInt128 / Int128 Parse", UInt128.Parse("340282366920938463463374607431768211455") == max
+                                           && Int128.Parse("-170141183460469231731687303715884105728") == Int128.MinValue
+                                           && UInt128.Parse("ff", System.Globalization.NumberStyles.HexNumber) == 255
+                                           && !UInt128.TryParse("abc", out _));
+
+            bool overflow = false;
+            try { UInt128 sum = checked(max + U128(1)); }
+            catch (OverflowException) { overflow = true; }
+            Check("checked UInt128 MaxValue + 1 throws", overflow);
+
+            bool parseOverflow = false;
+            try { UInt128.Parse("340282366920938463463374607431768211456"); }
+            catch (OverflowException) { parseOverflow = true; }
+            Check("UInt128 Parse overflow throws", parseOverflow);
+
+            bool divZero = false;
+            try { UInt128 q = max / U128(UInt128.Zero); }
+            catch (DivideByZeroException) { divZero = true; }
+            Check("UInt128 divide by zero throws", divZero);
+
+            char[] right = "abcdef".ToCharArray();
+            right.AsSpan(0, 5).CopyTo(right.AsSpan(1));
+            char[] left = "abcdef".ToCharArray();
+            left.AsSpan(1).CopyTo(left);
+            Check("Span.CopyTo onto itself, either way", new string(right) == "aabcde" && new string(left) == "bcdeff");
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static ulong D3(ulong x) => x;
 
         private static void CheckStelem()
         {

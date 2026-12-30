@@ -37,7 +37,7 @@ context is a `NotSupportedException` naming the way out.
 |---|---|---|
 | `Serialization/Metadata/DefaultJsonTypeInfoResolver.Helpers.cs`, `ReflectionMemberAccessor.cs`, `ReflectionEmit*MemberAccessor*.cs` | removed; `DefaultJsonTypeInfoResolver.SharpOS.cs` instead | no reflection metadata, no Reflection.Emit |
 | `Serialization/Metadata/FSharpCoreReflectionProxy.cs`, `Converters/FSharp/` | removed; the factory left out of the default converter list | F# types are recognised by reflection over FSharp.Core |
-| `Converters/Value/Int128Converter.cs`, `UInt128Converter.cs`, the `Int128`/`UInt128` lines in `JsonMetadataServices.Converters.cs`, `JsonPropertyInfo.cs`, `JsonValueOfT.cs` | removed / `SHARPOS_INT128` | std has no `Int128` |
+| `Converters/Value/Int128Converter.cs`, `UInt128Converter.cs`, the `Int128`/`UInt128` lines in `JsonMetadataServices.Converters.cs`, `JsonPropertyInfo.cs`, `JsonValueOfT.cs` | removed / `SHARPOS_INT128` | std's `Int128`/`UInt128` parse UTF-16 only; the converters parse UTF-8 (`Int128.TryParse(ReadOnlySpan<byte>, …)`) |
 | `JsonSerializerOptionsUpdateHandler.cs` | removed | hot reload (`MetadataUpdateHandler`) |
 | `System.Text.Json.Typeforwards.netcoreapp.cs` | removed | type forwards to other assemblies — there is one |
 | `JsonException`, `JsonReaderException` | serialization constructor, `[Serializable]` | no legacy formatter serialization |

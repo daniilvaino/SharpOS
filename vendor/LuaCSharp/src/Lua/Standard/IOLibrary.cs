@@ -33,9 +33,10 @@ public sealed class IOLibrary
         CancellationToken cancellationToken
     )
     {
-        var file = context.HasArgument(0)
-            ? context.GetArgument<FileHandle>(0)
-            : context.GlobalState.Registry["_IO_output"].Read<FileHandle>();
+        var file =
+            context.ArgumentCount > 0
+                ? context.GetArgument<FileHandle>(0)
+                : context.GlobalState.Registry["_IO_output"].Read<FileHandle>();
 
         try
         {
@@ -89,17 +90,20 @@ public sealed class IOLibrary
         var arg = context.Arguments[0];
         if (arg.TryRead<FileHandle>(out var file))
         {
+            if (!file.IsOpen)
+                throw new LuaRuntimeException(context.State, "attempt to use a closed file");
             registry["_IO_input"] = new(file);
             return context.Return(new LuaValue(file));
         }
         else
         {
+            var fileName = context.GetStringArgument(0);
             var stream = await context.GlobalState.Platform.FileSystem.Open(
-                context.State.Platform.DecodeText(arg.ToString()),
+                context.State.Platform.DecodeText(fileName),
                 LuaFileOpenMode.Read,
                 cancellationToken
             );
-            FileHandle handle = new(stream);
+            FileHandle handle = new(stream, context.GlobalState.FileHandleMetatable);
             registry["_IO_input"] = new(handle);
             return context.Return(new LuaValue(handle));
         }
@@ -113,6 +117,8 @@ public sealed class IOLibrary
         if (context.ArgumentCount == 0 || context.Arguments[0].Type is LuaValueType.Nil)
         {
             var file = context.GlobalState.Registry["_IO_input"].Read<FileHandle>();
+            if (!file.IsOpen)
+                throw new LuaRuntimeException(context.State, "attempt to use a closed file");
             LuaValue[] upValues = new LuaValue[
                 context.ArgumentCount == 0 ? 1 : context.ArgumentCount
             ];
@@ -147,7 +153,7 @@ public sealed class IOLibrary
         }
         else
         {
-            var fileName = context.GetArgument<string>(0);
+            var fileName = context.GetStringArgument(0);
             LuaValue[] formats =
                 context.ArgumentCount > 1
                     ? context.Arguments[1..context.ArgumentCount].ToArray()
@@ -174,7 +180,6 @@ public sealed class IOLibrary
                         var upValues = context.GetCsClosure()!.UpValues;
                         var file = upValues[0].Read<FileHandle>();
                         var formats = upValues.AsMemory(1);
-                        var stack = context.State.Stack;
                         context.Return();
                         var resultCount = await IOHelper.ReadAsync(
                             context.State,
@@ -185,10 +190,7 @@ public sealed class IOLibrary
                             true,
                             cancellationToken
                         );
-                        if (
-                            resultCount > 0
-                            && stack.Get(context.ReturnFrameBase).Type is LuaValueType.Nil
-                        )
+                        if (resultCount == 0)
                         {
                             await file.Close(cancellationToken);
                         }
@@ -200,33 +202,15 @@ public sealed class IOLibrary
         }
     }
 
-    public async ValueTask<int> Open(
+    public ValueTask<int> Open(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
-        var fileName = context.GetArgument<string>(0);
-        var mode = context.HasArgument(1) ? context.GetArgument<string>(1) : "r";
+        var fileName = context.GetStringArgument(0);
+        var mode = context.HasArgument(1) ? context.GetStringArgument(1) : "r";
         context.Return();
-        try
-        {
-            var resultCount = await IOHelper.Open(
-                context.State,
-                fileName,
-                mode,
-                true,
-                cancellationToken
-            );
-            return resultCount;
-        }
-        catch (IOException ex)
-        {
-            return context.Return(
-                LuaValue.Nil,
-                context.GlobalState.Platform.EncodeText(ex.Message),
-                ex.HResult
-            );
-        }
+        return IOHelper.Open(context.State, fileName, mode, false, cancellationToken);
     }
 
     public async ValueTask<int> Output(
@@ -247,6 +231,8 @@ public sealed class IOLibrary
         var arg = context.Arguments[0];
         if (arg.TryRead<FileHandle>(out var file))
         {
+            if (!file.IsOpen)
+                throw new LuaRuntimeException(context.State, "attempt to use a closed file");
             if (!ReferenceEquals(previousOutput, file) && previousOutput is { IsOpen: true })
             {
                 await previousOutput.FlushAsync(cancellationToken);
@@ -257,17 +243,18 @@ public sealed class IOLibrary
         }
         else
         {
+            var fileName = context.GetStringArgument(0);
             if (previousOutput is { IsOpen: true })
             {
                 await previousOutput.FlushAsync(cancellationToken);
             }
 
             var stream = await context.GlobalState.Platform.FileSystem.Open(
-                context.State.Platform.DecodeText(arg.ToString()),
+                context.State.Platform.DecodeText(fileName),
                 LuaFileOpenMode.Write,
                 cancellationToken
             );
-            FileHandle handle = new(stream);
+            FileHandle handle = new(stream, context.GlobalState.FileHandleMetatable);
             io["_IO_output"] = new(handle);
             return context.Return(new LuaValue(handle));
         }
@@ -326,14 +313,26 @@ public sealed class IOLibrary
         CancellationToken cancellationToken
     )
     {
-        return context.Return(
-            LuaValue.FromUserData(
-                new FileHandle(
-                    await context.GlobalState.Platform.FileSystem.OpenTempFileStream(
-                        cancellationToken
+        try
+        {
+            return context.Return(
+                LuaValue.FromUserData(
+                    new FileHandle(
+                        await context.GlobalState.Platform.FileSystem.OpenTempFileStream(
+                            cancellationToken
+                        ),
+                        context.GlobalState.FileHandleMetatable
                     )
                 )
-            )
-        );
+            );
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return context.Return(
+                LuaValue.Nil,
+                context.State.Platform.EncodeText(ex.Message),
+                ex.HResult
+            );
+        }
     }
 }

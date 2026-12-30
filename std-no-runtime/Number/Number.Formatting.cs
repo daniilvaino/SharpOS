@@ -9,9 +9,9 @@
 // two-digits-at-a-time integer paths.
 //
 // SharpOS cuts / changes (each marked inline with "SharpOS"):
-//   * Half, Int128 and UInt128 entry points and helpers - those types do not
-//     exist in this std. No public API is lost: the public surface is the
-//     primitives' own ToString/TryFormat, and the cut types have none.
+//   * Half entry points and helpers - Number.FormatFloat<Half> is not ported
+//     (Half.ToString formats as float). The Int128/UInt128 ones are here,
+//     verbatim (restored with System.Int128/UInt128).
 //     (The decimal ones - FormatDecimal, TryFormatDecimal, DecimalToNumber -
 //     are ported, verbatim, with System.Decimal.)
 //   * s_smallNumberCache (lazily filled string cache for 0..299) is not kept:
@@ -330,6 +330,8 @@ namespace System
         private const int UInt32Precision = Int32Precision;
         private const int Int64Precision = 19;
         private const int UInt64Precision = 20;
+        private const int Int128Precision = 39;
+        private const int UInt128Precision = 39;
 
         // SharpOS: property instead of static readonly field (see header); same contents.
         private static string[] s_posCurrencyFormats => new string[]
@@ -1314,7 +1316,241 @@ namespace System
             }
         }
 
-        // SharpOS cut: FormatInt128, TryFormatInt128, FormatUInt128, TryFormatUInt128 - no Int128/UInt128.
+        public static string FormatInt128(Int128 value, string? format, IFormatProvider? provider)
+        {
+            // Fast path for default format
+            if (string.IsNullOrEmpty(format))
+            {
+                return Int128.IsPositive(value)
+                     ? UInt128ToDecStr((UInt128)value, digits: -1)
+                     : NegativeInt128ToDecStr(value, digits: -1, NumberFormatInfo.GetInstance(provider).NegativeSign);
+            }
+
+            return FormatInt128Slow(value, format, provider);
+
+            static unsafe string FormatInt128Slow(Int128 value, string? format, IFormatProvider? provider)
+            {
+                ReadOnlySpan<char> formatSpan = format;
+
+                char fmt = ParseFormatSpecifier(formatSpan, out int digits);
+                char fmtUpper = (char)(fmt & 0xFFDF); // ensure fmt is upper-cased for purposes of comparison
+
+                if (fmtUpper == 'G' ? digits < 1 : fmtUpper == 'D')
+                {
+                    return Int128.IsPositive(value)
+                        ? UInt128ToDecStr((UInt128)value, digits)
+                        : NegativeInt128ToDecStr(value, digits, NumberFormatInfo.GetInstance(provider).NegativeSign);
+                }
+                else if (fmtUpper == 'X')
+                {
+                    return Int128ToHexStr(value, GetHexBase(fmt), digits);
+                }
+                else if (fmtUpper == 'B')
+                {
+                    return UInt128ToBinaryStr(value, digits);
+                }
+                else
+                {
+                    NumberFormatInfo info = NumberFormatInfo.GetInstance(provider);
+
+                    byte* pDigits = stackalloc byte[Int128NumberBufferLength];
+                    NumberBuffer number = new NumberBuffer(NumberBufferKind.Integer, pDigits, Int128NumberBufferLength);
+
+                    Int128ToNumber(value, ref number);
+
+                    char* stackPtr = stackalloc char[CharStackBufferSize];
+                    var vlb = new ValueListBuilder<char>(new Span<char>(stackPtr, CharStackBufferSize));
+
+                    if (fmt != 0)
+                    {
+                        NumberToString(ref vlb, ref number, fmt, digits, info);
+                    }
+                    else
+                    {
+                        NumberToStringFormat(ref vlb, ref number, formatSpan, info);
+                    }
+
+                    string result = vlb.AsSpan().ToString();
+                    vlb.Dispose();
+                    return result;
+                }
+            }
+        }
+
+        public static bool TryFormatInt128<TChar>(Int128 value, ReadOnlySpan<char> format, IFormatProvider? provider, Span<TChar> destination, out int charsWritten) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+
+            // Fast path for default format
+            if (format.Length == 0)
+            {
+                return Int128.IsPositive(value)
+                     ? TryUInt128ToDecStr((UInt128)value, digits: -1, destination, out charsWritten)
+                     : TryNegativeInt128ToDecStr(value, digits: -1, NumberFormatInfo.GetInstance(provider).NegativeSignTChar<TChar>(), destination, out charsWritten);
+            }
+
+            return TryFormatInt128Slow(value, format, provider, destination, out charsWritten);
+
+            static unsafe bool TryFormatInt128Slow(Int128 value, ReadOnlySpan<char> format, IFormatProvider? provider, Span<TChar> destination, out int charsWritten)
+            {
+                char fmt = ParseFormatSpecifier(format, out int digits);
+                char fmtUpper = (char)(fmt & 0xFFDF); // ensure fmt is upper-cased for purposes of comparison
+
+                if (fmtUpper == 'G' ? digits < 1 : fmtUpper == 'D')
+                {
+                    return Int128.IsPositive(value)
+                        ? TryUInt128ToDecStr((UInt128)value, digits, destination, out charsWritten)
+                        : TryNegativeInt128ToDecStr(value, digits, NumberFormatInfo.GetInstance(provider).NegativeSignTChar<TChar>(), destination, out charsWritten);
+                }
+                else if (fmtUpper == 'X')
+                {
+                    return TryInt128ToHexStr(value, GetHexBase(fmt), digits, destination, out charsWritten);
+                }
+                else if (fmtUpper == 'B')
+                {
+                    return TryUInt128ToBinaryStr(value, digits, destination, out charsWritten);
+                }
+                else
+                {
+                    NumberFormatInfo info = NumberFormatInfo.GetInstance(provider);
+
+                    byte* pDigits = stackalloc byte[Int128NumberBufferLength];
+                    NumberBuffer number = new NumberBuffer(NumberBufferKind.Integer, pDigits, Int128NumberBufferLength);
+
+                    Int128ToNumber(value, ref number);
+
+                    TChar* stackPtr = stackalloc TChar[CharStackBufferSize];
+                    var vlb = new ValueListBuilder<TChar>(new Span<TChar>(stackPtr, CharStackBufferSize));
+
+                    if (fmt != 0)
+                    {
+                        NumberToString(ref vlb, ref number, fmt, digits, info);
+                    }
+                    else
+                    {
+                        NumberToStringFormat(ref vlb, ref number, format, info);
+                    }
+
+                    bool success = vlb.TryCopyTo(destination, out charsWritten);
+                    vlb.Dispose();
+                    return success;
+                }
+            }
+        }
+
+        public static string FormatUInt128(UInt128 value, string? format, IFormatProvider? provider)
+        {
+            // Fast path for default format
+            if (string.IsNullOrEmpty(format))
+            {
+                return UInt128ToDecStr(value, digits: -1);
+            }
+
+            return FormatUInt128Slow(value, format, provider);
+
+            static unsafe string FormatUInt128Slow(UInt128 value, string? format, IFormatProvider? provider)
+            {
+                ReadOnlySpan<char> formatSpan = format;
+
+                char fmt = ParseFormatSpecifier(formatSpan, out int digits);
+                char fmtUpper = (char)(fmt & 0xFFDF); // ensure fmt is upper-cased for purposes of comparison
+
+                if (fmtUpper == 'G' ? digits < 1 : fmtUpper == 'D')
+                {
+                    return UInt128ToDecStr(value, digits);
+                }
+                else if (fmtUpper == 'X')
+                {
+                    return Int128ToHexStr((Int128)value, GetHexBase(fmt), digits);
+                }
+                else if (fmtUpper == 'B')
+                {
+                    return UInt128ToBinaryStr((Int128)value, digits);
+                }
+                else
+                {
+                    NumberFormatInfo info = NumberFormatInfo.GetInstance(provider);
+
+                    byte* pDigits = stackalloc byte[UInt128NumberBufferLength];
+                    NumberBuffer number = new NumberBuffer(NumberBufferKind.Integer, pDigits, UInt128NumberBufferLength);
+
+                    UInt128ToNumber(value, ref number);
+
+                    char* stackPtr = stackalloc char[CharStackBufferSize];
+                    var vlb = new ValueListBuilder<char>(new Span<char>(stackPtr, CharStackBufferSize));
+
+                    if (fmt != 0)
+                    {
+                        NumberToString(ref vlb, ref number, fmt, digits, info);
+                    }
+                    else
+                    {
+                        NumberToStringFormat(ref vlb, ref number, formatSpan, info);
+                    }
+
+                    string result = vlb.AsSpan().ToString();
+                    vlb.Dispose();
+                    return result;
+                }
+            }
+        }
+
+        public static bool TryFormatUInt128<TChar>(UInt128 value, ReadOnlySpan<char> format, IFormatProvider? provider, Span<TChar> destination, out int charsWritten) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+
+            // Fast path for default format
+            if (format.Length == 0)
+            {
+                return TryUInt128ToDecStr(value, digits: -1, destination, out charsWritten);
+            }
+
+            return TryFormatUInt128Slow(value, format, provider, destination, out charsWritten);
+
+            static unsafe bool TryFormatUInt128Slow(UInt128 value, ReadOnlySpan<char> format, IFormatProvider? provider, Span<TChar> destination, out int charsWritten)
+            {
+                char fmt = ParseFormatSpecifier(format, out int digits);
+                char fmtUpper = (char)(fmt & 0xFFDF); // ensure fmt is upper-cased for purposes of comparison
+
+                if (fmtUpper == 'G' ? digits < 1 : fmtUpper == 'D')
+                {
+                    return TryUInt128ToDecStr(value, digits, destination, out charsWritten);
+                }
+                else if (fmtUpper == 'X')
+                {
+                    return TryInt128ToHexStr((Int128)value, GetHexBase(fmt), digits, destination, out charsWritten);
+                }
+                else if (fmtUpper == 'B')
+                {
+                    return TryUInt128ToBinaryStr((Int128)value, digits, destination, out charsWritten);
+                }
+                else
+                {
+                    NumberFormatInfo info = NumberFormatInfo.GetInstance(provider);
+
+                    byte* pDigits = stackalloc byte[UInt128NumberBufferLength];
+                    NumberBuffer number = new NumberBuffer(NumberBufferKind.Integer, pDigits, UInt128NumberBufferLength);
+
+                    UInt128ToNumber(value, ref number);
+
+                    TChar* stackPtr = stackalloc TChar[CharStackBufferSize];
+                    var vlb = new ValueListBuilder<TChar>(new Span<TChar>(stackPtr, CharStackBufferSize));
+
+                    if (fmt != 0)
+                    {
+                        NumberToString(ref vlb, ref number, fmt, digits, info);
+                    }
+                    else
+                    {
+                        NumberToStringFormat(ref vlb, ref number, format, info);
+                    }
+
+                    bool success = vlb.TryCopyTo(destination, out charsWritten);
+                    vlb.Dispose();
+                    return success;
+                }
+            }
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe void Int32ToNumber(int value, ref NumberBuffer number)
@@ -2116,7 +2352,346 @@ namespace System
             return false;
         }
 
-        // SharpOS cut: Int128ToNumber .. TryUInt128ToDecStr (the Int128/UInt128 digit helpers) - no Int128/UInt128.
+        private static unsafe void Int128ToNumber(Int128 value, ref NumberBuffer number)
+        {
+            number.DigitsCount = Int128Precision;
+
+            if (Int128.IsPositive(value))
+            {
+                number.IsNegative = false;
+            }
+            else
+            {
+                number.IsNegative = true;
+                value = -value;
+            }
+
+            byte* buffer = number.GetDigitsPointer();
+            byte* p = UInt128ToDecChars(buffer + Int128Precision, (UInt128)value, 0);
+
+            int i = (int)(buffer + Int128Precision - p);
+
+            number.DigitsCount = i;
+            number.Scale = i;
+
+            byte* dst = number.GetDigitsPointer();
+            while (--i >= 0)
+            {
+                *dst++ = *p++;
+            }
+            *dst = (byte)'\0';
+
+            number.CheckConsistency();
+        }
+
+        public static string Int128ToDecStr(Int128 value)
+        {
+            return Int128.IsPositive(value)
+                 ? UInt128ToDecStr((UInt128)value, -1)
+                 : NegativeInt128ToDecStr(value, -1, NumberFormatInfo.CurrentInfo.NegativeSign);
+        }
+
+        private static unsafe string NegativeInt128ToDecStr(Int128 value, int digits, string sNegative)
+        {
+            Debug.Assert(Int128.IsNegative(value));
+
+            if (digits < 1)
+            {
+                digits = 1;
+            }
+
+            UInt128 absValue = (UInt128)(-value);
+
+            int bufferLength = Math.Max(digits, FormattingHelpers.CountDigits(absValue)) + sNegative.Length;
+            string result = string.FastAllocateString(bufferLength);
+            fixed (char* buffer = result)
+            {
+                char* p = UInt128ToDecChars(buffer + bufferLength, absValue, digits);
+                Debug.Assert(p == buffer + sNegative.Length);
+
+                for (int i = sNegative.Length - 1; i >= 0; i--)
+                {
+                    *(--p) = sNegative[i];
+                }
+                Debug.Assert(p == buffer);
+            }
+            return result;
+        }
+
+        private static unsafe bool TryNegativeInt128ToDecStr<TChar>(Int128 value, int digits, ReadOnlySpan<TChar> sNegative, Span<TChar> destination, out int charsWritten) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+            Debug.Assert(Int128.IsNegative(value));
+
+            if (digits < 1)
+            {
+                digits = 1;
+            }
+
+            UInt128 absValue = (UInt128)(-value);
+
+            int bufferLength = Math.Max(digits, FormattingHelpers.CountDigits(absValue)) + sNegative.Length;
+            if (bufferLength > destination.Length)
+            {
+                charsWritten = 0;
+                return false;
+            }
+
+            charsWritten = bufferLength;
+            fixed (TChar* buffer = &MemoryMarshal.GetReference(destination))
+            {
+                TChar* p = UInt128ToDecChars(buffer + bufferLength, absValue, digits);
+                Debug.Assert(p == buffer + sNegative.Length);
+
+                for (int i = sNegative.Length - 1; i >= 0; i--)
+                {
+                    *(--p) = sNegative[i];
+                }
+                Debug.Assert(p == buffer);
+            }
+            return true;
+        }
+
+        private static unsafe string Int128ToHexStr(Int128 value, char hexBase, int digits)
+        {
+            if (digits < 1)
+            {
+                digits = 1;
+            }
+
+            UInt128 uValue = (UInt128)value;
+
+            int bufferLength = Math.Max(digits, FormattingHelpers.CountHexDigits(uValue));
+            string result = string.FastAllocateString(bufferLength);
+            fixed (char* buffer = result)
+            {
+                char* p = Int128ToHexChars(buffer + bufferLength, uValue, hexBase, digits);
+                Debug.Assert(p == buffer);
+            }
+            return result;
+        }
+
+        private static unsafe bool TryInt128ToHexStr<TChar>(Int128 value, char hexBase, int digits, Span<TChar> destination, out int charsWritten) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+
+            if (digits < 1)
+            {
+                digits = 1;
+            }
+
+            UInt128 uValue = (UInt128)value;
+
+            int bufferLength = Math.Max(digits, FormattingHelpers.CountHexDigits(uValue));
+            if (bufferLength > destination.Length)
+            {
+                charsWritten = 0;
+                return false;
+            }
+
+            charsWritten = bufferLength;
+            fixed (TChar* buffer = &MemoryMarshal.GetReference(destination))
+            {
+                TChar* p = Int128ToHexChars(buffer + bufferLength, uValue, hexBase, digits);
+                Debug.Assert(p == buffer);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe TChar* Int128ToHexChars<TChar>(TChar* buffer, UInt128 value, int hexBase, int digits) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            ulong lower = value.Lower;
+            ulong upper = value.Upper;
+
+            if (upper != 0)
+            {
+                buffer = Int64ToHexChars(buffer, lower, hexBase, 16);
+                return Int64ToHexChars(buffer, upper, hexBase, digits - 16);
+            }
+            else
+            {
+                return Int64ToHexChars(buffer, lower, hexBase, Math.Max(digits, 1));
+            }
+        }
+
+        private static unsafe string UInt128ToBinaryStr(Int128 value, int digits)
+        {
+            if (digits < 1)
+            {
+                digits = 1;
+            }
+
+            UInt128 uValue = (UInt128)value;
+
+            int bufferLength = Math.Max(digits, 128 - (int)UInt128.LeadingZeroCount((UInt128)value));
+            string result = string.FastAllocateString(bufferLength);
+            fixed (char* buffer = result)
+            {
+                char* p = UInt128ToBinaryChars(buffer + bufferLength, uValue, digits);
+                Debug.Assert(p == buffer);
+            }
+            return result;
+        }
+
+        private static unsafe bool TryUInt128ToBinaryStr<TChar>(Int128 value, int digits, Span<TChar> destination, out int charsWritten) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+
+            if (digits < 1)
+            {
+                digits = 1;
+            }
+
+            UInt128 uValue = (UInt128)value;
+
+            int bufferLength = Math.Max(digits, 128 - (int)UInt128.LeadingZeroCount((UInt128)value));
+            if (bufferLength > destination.Length)
+            {
+                charsWritten = 0;
+                return false;
+            }
+
+            charsWritten = bufferLength;
+            fixed (TChar* buffer = &MemoryMarshal.GetReference(destination))
+            {
+                TChar* p = UInt128ToBinaryChars(buffer + bufferLength, uValue, digits);
+                Debug.Assert(p == buffer);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static unsafe TChar* UInt128ToBinaryChars<TChar>(TChar* buffer, UInt128 value, int digits) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            ulong lower = value.Lower;
+            ulong upper = value.Upper;
+
+            if (upper != 0)
+            {
+                buffer = UInt64ToBinaryChars(buffer, lower, 64);
+                return UInt64ToBinaryChars(buffer, upper, digits - 64);
+            }
+            else
+            {
+                return UInt64ToBinaryChars(buffer, lower, Math.Max(digits, 1));
+            }
+        }
+
+        private static unsafe void UInt128ToNumber(UInt128 value, ref NumberBuffer number)
+        {
+            number.DigitsCount = UInt128Precision;
+            number.IsNegative = false;
+
+            byte* buffer = number.GetDigitsPointer();
+            byte* p = UInt128ToDecChars(buffer + UInt128Precision, value, 0);
+
+            int i = (int)(buffer + UInt128Precision - p);
+
+            number.DigitsCount = i;
+            number.Scale = i;
+
+            byte* dst = number.GetDigitsPointer();
+            while (--i >= 0)
+            {
+                *dst++ = *p++;
+            }
+            *dst = (byte)'\0';
+
+            number.CheckConsistency();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong Int128DivMod1E19(ref UInt128 value)
+        {
+            UInt128 divisor = new UInt128(0, 10_000_000_000_000_000_000);
+            (value, UInt128 remainder) = UInt128.DivRem(value, divisor);
+            return remainder.Lower;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static unsafe TChar* UInt128ToDecChars<TChar>(TChar* bufferEnd, UInt128 value) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+
+            while (value.Upper != 0)
+            {
+                bufferEnd = UInt64ToDecChars(bufferEnd, Int128DivMod1E19(ref value), 19);
+            }
+            return UInt64ToDecChars(bufferEnd, value.Lower);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static unsafe TChar* UInt128ToDecChars<TChar>(TChar* bufferEnd, UInt128 value, int digits) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
+
+            while (value.Upper != 0)
+            {
+                bufferEnd = UInt64ToDecChars(bufferEnd, Int128DivMod1E19(ref value), 19);
+                digits -= 19;
+            }
+            return UInt64ToDecChars(bufferEnd, value.Lower, digits);
+        }
+
+        internal static unsafe string UInt128ToDecStr(UInt128 value)
+        {
+            if (value.Upper == 0)
+            {
+                return UInt64ToDecStr(value.Lower);
+            }
+
+            int bufferLength = FormattingHelpers.CountDigits(value);
+
+            string result = string.FastAllocateString(bufferLength);
+            fixed (char* buffer = result)
+            {
+                char* p = buffer + bufferLength;
+                p = UInt128ToDecChars(p, value);
+                Debug.Assert(p == buffer);
+            }
+            return result;
+        }
+
+        internal static unsafe string UInt128ToDecStr(UInt128 value, int digits)
+        {
+            if (digits <= 1)
+            {
+                return UInt128ToDecStr(value);
+            }
+
+            int bufferLength = Math.Max(digits, FormattingHelpers.CountDigits(value));
+            string result = string.FastAllocateString(bufferLength);
+            fixed (char* buffer = result)
+            {
+                char* p = buffer + bufferLength;
+                p = UInt128ToDecChars(p, value, digits);
+                Debug.Assert(p == buffer);
+            }
+            return result;
+        }
+
+        private static unsafe bool TryUInt128ToDecStr<TChar>(UInt128 value, int digits, Span<TChar> destination, out int charsWritten) where TChar : unmanaged, IUtfChar<TChar>
+        {
+            int countedDigits = FormattingHelpers.CountDigits(value);
+            int bufferLength = Math.Max(digits, countedDigits);
+            if (bufferLength <= destination.Length)
+            {
+                charsWritten = bufferLength;
+                fixed (TChar* buffer = &MemoryMarshal.GetReference(destination))
+                {
+                    TChar* p = buffer + bufferLength;
+                    p = digits > countedDigits ?
+                        UInt128ToDecChars(p, value, digits) :
+                        UInt128ToDecChars(p, value);
+                    Debug.Assert(p == buffer);
+                }
+                return true;
+            }
+
+            charsWritten = 0;
+            return false;
+        }
 
         internal static unsafe char ParseFormatSpecifier(ReadOnlySpan<char> format, out int digits)
         {

@@ -9,6 +9,7 @@ namespace Lua.Runtime;
 
 public sealed class LuaStack(int initialSize = 256)
 {
+    internal const int MaxCapacity = 1000000;
     LuaValue[] array = new LuaValue[initialSize];
     int top;
 
@@ -29,13 +30,17 @@ public sealed class LuaStack(int initialSize = 256)
 
         static void Resize(ref LuaValue[] array, int newSize)
         {
-            var size = array.Length;
+            if (newSize > MaxCapacity)
+            {
+                throw new LuaStackOverflowException();
+            }
+            var size = Math.Max(1, array.Length);
             while (size < newSize)
             {
                 size *= 2;
             }
 
-            if (1000000 < size)
+            if (MaxCapacity < size)
             {
                 throw new LuaStackOverflowException();
             }
@@ -67,6 +72,34 @@ public sealed class LuaStack(int initialSize = 256)
         EnsureCapacity(top + values.Length);
         values.CopyTo(array.AsSpan()[top..]);
         top += values.Length;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void PushRange(LuaValue first, LuaValue second)
+    {
+        EnsureCapacity(top + 2);
+        array[top] = first;
+        array[top + 1] = second;
+        top += 2;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void PushRange(LuaValue first, LuaValue second, LuaValue third)
+    {
+        EnsureCapacity(top + 3);
+        array[top] = first;
+        array[top + 1] = second;
+        array[top + 2] = third;
+        top += 3;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void PushRange(LuaValue first, ReadOnlySpan<LuaValue> values)
+    {
+        EnsureCapacity(top + 1 + values.Length);
+        values.CopyTo(array.AsSpan(top + 1));
+        array[top] = first;
+        top += 1 + values.Length;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

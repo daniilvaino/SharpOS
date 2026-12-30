@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Lua.Internal;
 
@@ -25,21 +26,28 @@ public sealed class LuaStream(LuaFileOpenMode mode, Stream innerStream, LuaStrin
     public ValueTask<string?> ReadLineAsync(bool keepEol, CancellationToken cancellationToken)
     {
         mode.ThrowIfNotReadable();
+        cancellationToken.ThrowIfCancellationRequested();
         reader ??= new(stringMode);
-        return new(reader.ReadLine(innerStream, keepEol));
+        return new(reader.ReadLine(innerStream, keepEol, cancellationToken));
     }
 
     public ValueTask<string> ReadAllAsync(CancellationToken cancellationToken)
     {
         mode.ThrowIfNotReadable();
+        cancellationToken.ThrowIfCancellationRequested();
         reader ??= new(stringMode);
-        var text = reader.ReadToEnd(innerStream);
+        var text = reader.ReadToEnd(innerStream, cancellationToken);
         return new(text);
     }
 
     public ValueTask ReadBytesAsync(IBufferWriter<byte> writer, CancellationToken cancellationToken)
     {
         mode.ThrowIfNotReadable();
+        if (reader != null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            reader.CopyBufferedBytes(writer);
+        }
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -54,39 +62,36 @@ public sealed class LuaStream(LuaFileOpenMode mode, Stream innerStream, LuaStrin
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueTask<int> ReadByteAsync(CancellationToken cancellationToken)
     {
         mode.ThrowIfNotReadable();
-        return new(innerStream.ReadByte());
+        cancellationToken.ThrowIfCancellationRequested();
+        if (reader == null)
+            return new(innerStream.ReadByte());
+        return new(reader.ReadByte(innerStream, cancellationToken));
     }
 
     public ValueTask<string?> ReadAsync(int count, CancellationToken cancellationToken)
     {
         mode.ThrowIfNotReadable();
+        cancellationToken.ThrowIfCancellationRequested();
         reader ??= new(stringMode);
         if (count == 0)
         {
-            return new(reader.IsEndOfStream(innerStream) ? null : string.Empty);
+            return new(reader.IsEndOfStream(innerStream, cancellationToken) ? null : string.Empty);
         }
 
-        return new(reader.Read(innerStream, count));
+        return new(reader.Read(innerStream, count, cancellationToken));
     }
 
     public ValueTask<double?> ReadNumberAsync(CancellationToken cancellationToken)
     {
         mode.ThrowIfNotReadable();
+        cancellationToken.ThrowIfCancellationRequested();
         reader ??= new(stringMode);
 
-        // Use the Utf8Reader's ReadNumber method which handles positioning correctly
-        var numberStr = reader.ReadNumber(innerStream);
-        if (numberStr == null)
-        {
-            return new((double?)null);
-        }
-
-        // Parse using the shared utility
-        var result = NumberReaderHelper.ParseNumber(numberStr.AsSpan());
-        return new(result);
+        return new(reader.ReadNumber(innerStream, cancellationToken));
     }
 
     public ValueTask WriteAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken)
@@ -186,13 +191,15 @@ public sealed class LuaStream(LuaFileOpenMode mode, Stream innerStream, LuaStrin
 
     public long Seek(SeekOrigin origin, long offset)
     {
+        var keepPendingCharacter = origin == SeekOrigin.Current && offset == 0;
         if (reader != null && origin == SeekOrigin.Current)
         {
             offset -= reader.Remain;
         }
 
-        reader?.Clear();
-        return innerStream.Seek(offset, origin);
+        var position = innerStream.Seek(offset, origin);
+        reader?.Clear(position == 0, keepPendingCharacter);
+        return position;
     }
 
     public void Dispose()
@@ -210,12 +217,17 @@ public sealed class LuaStream(LuaFileOpenMode mode, Stream innerStream, LuaStrin
             {
                 innerStream.Flush();
             }
-
-            innerStream.Dispose();
         }
         finally
         {
-            reader?.Dispose();
+            try
+            {
+                innerStream.Dispose();
+            }
+            finally
+            {
+                reader?.Dispose();
+            }
         }
     }
 }

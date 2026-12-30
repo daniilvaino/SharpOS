@@ -2,7 +2,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Lua.Internal;
 using Lua.Platforms;
-using Lua.Runtime;
 using Lua.Standard;
 
 namespace Lua;
@@ -11,21 +10,21 @@ sealed class LuaGlobalState
 {
     // states
     readonly LuaState mainState;
-    FastStackCore<LuaState> stateStack;
     readonly LuaTable environment;
     readonly LuaTable registry = new();
-    readonly UpValue envUpValue;
 
     FastStackCore<LuaDebug.LuaDebugBuffer> debugBufferPool;
 
     public LuaPlatform Platform { get; set; }
     public ILuaModuleLoader? ModuleLoader { get; set; }
+    internal Runtime.ILuaDebugSession? Debugger;
+
+    // Active host entries and coroutine resumes; yielded frames do not count.
+    internal int ActiveExecutions;
 
     // Coroutines share this policy so Lua code cannot reset the limit by creating a new thread.
     internal int MaxCallDepth = 100_000;
 
-    internal UpValue EnvUpValue => envUpValue;
-    internal ref FastStackCore<LuaState> ThreadStack => ref stateStack;
     internal ref FastStackCore<LuaDebug.LuaDebugBuffer> DebugBufferPool => ref debugBufferPool;
 
     public LuaTable Environment => environment;
@@ -42,6 +41,10 @@ sealed class LuaGlobalState
     LuaTable? booleanMetatable;
     LuaTable? functionMetatable;
     LuaTable? stateMetatable;
+    LuaTable? lightUserDataMetatable;
+    LuaTable? fileHandleMetatable;
+
+    internal LuaTable FileHandleMetatable => fileHandleMetatable ??= FileHandle.CreateMetatable();
 
     public static LuaGlobalState Create(LuaPlatform? platform = null)
     {
@@ -53,7 +56,6 @@ sealed class LuaGlobalState
     {
         mainState = new(this);
         environment = new();
-        envUpValue = UpValue.Closed(environment);
         registry[ModuleLibrary.LoadedKeyForRegistry] = new LuaTable(0, 8);
         registry[ModuleLibrary.PreloadKeyForRegistry] = new LuaTable(0, 8);
         Platform = platform;
@@ -70,6 +72,7 @@ sealed class LuaGlobalState
             LuaValueType.Number => numberMetatable,
             LuaValueType.Function => functionMetatable,
             LuaValueType.Thread => stateMetatable,
+            LuaValueType.LightUserData => lightUserDataMetatable,
             LuaValueType.UserData => value.UnsafeRead<ILuaUserData>().Metatable,
             LuaValueType.Table => value.UnsafeRead<LuaTable>().Metatable,
             _ => null,
@@ -100,6 +103,9 @@ sealed class LuaGlobalState
                 break;
             case LuaValueType.Thread:
                 stateMetatable = metatable;
+                break;
+            case LuaValueType.LightUserData:
+                lightUserDataMetatable = metatable;
                 break;
             case LuaValueType.UserData:
                 value.UnsafeRead<ILuaUserData>().Metatable = metatable;

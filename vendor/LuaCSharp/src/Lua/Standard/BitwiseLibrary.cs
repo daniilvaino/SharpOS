@@ -36,20 +36,15 @@ public sealed class BitwiseLibrary
         var x = context.GetArgument<double>(0);
         var disp = context.GetArgument<double>(1);
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, x);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, disp);
-
         var v = Bit32Helper.ToInt32(x);
         var a = (int)disp;
 
-        if (a < 0)
-        {
+        if (a <= -32)
+            v = 0;
+        else if (a < 0)
             v <<= -a;
-        }
         else
-        {
-            v >>= a;
-        }
+            v >>= Math.Min(a, 31);
 
         return new(context.Return((uint)v));
     }
@@ -61,19 +56,16 @@ public sealed class BitwiseLibrary
     {
         if (context.ArgumentCount == 0)
         {
-            context.Return(uint.MaxValue);
-            return default;
+            return new(context.Return(uint.MaxValue));
         }
 
         var arg0 = context.GetArgument<double>(0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
 
         var value = Bit32Helper.ToUInt32(arg0);
 
         for (var i = 1; i < context.ArgumentCount; i++)
         {
             var arg = context.GetArgument<double>(i);
-            LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1 + i, arg);
 
             var v = Bit32Helper.ToUInt32(arg);
             value &= v;
@@ -88,7 +80,6 @@ public sealed class BitwiseLibrary
     )
     {
         var arg0 = context.GetArgument<double>(0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
 
         var value = Bit32Helper.ToUInt32(arg0);
         return new(context.Return(~value));
@@ -105,14 +96,12 @@ public sealed class BitwiseLibrary
         }
 
         var arg0 = context.GetArgument<double>(0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
 
         var value = Bit32Helper.ToUInt32(arg0);
 
         for (var i = 1; i < context.ArgumentCount; i++)
         {
             var arg = context.GetArgument<double>(i);
-            LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1 + i, arg);
 
             var v = Bit32Helper.ToUInt32(arg);
             value |= v;
@@ -133,14 +122,12 @@ public sealed class BitwiseLibrary
         }
 
         var arg0 = context.GetArgument<double>(0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
 
         var value = Bit32Helper.ToUInt32(arg0);
 
         for (var i = 1; i < context.ArgumentCount; i++)
         {
             var arg = context.GetArgument<double>(i);
-            LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1 + i, arg);
 
             var v = Bit32Helper.ToUInt32(arg);
             value &= v;
@@ -160,14 +147,12 @@ public sealed class BitwiseLibrary
         }
 
         var arg0 = context.GetArgument<double>(0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
 
         var value = Bit32Helper.ToUInt32(arg0);
 
         for (var i = 1; i < context.ArgumentCount; i++)
         {
             var arg = context.GetArgument<double>(i);
-            LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1 + i, arg);
 
             var v = Bit32Helper.ToUInt32(arg);
             value ^= v;
@@ -185,25 +170,14 @@ public sealed class BitwiseLibrary
         var arg1 = context.GetArgument<double>(1);
         var arg2 = context.HasArgument(2) ? context.GetArgument<double>(2) : 1;
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, arg1);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 3, arg2);
-
         var n = Bit32Helper.ToUInt32(arg0);
         var field = (int)arg1;
         var width = (int)arg2;
 
         Bit32Helper.ValidateFieldAndWidth(context.State, "extract", 2, field, width);
 
-        if (field == 0 && width == 32)
-        {
-            return new(context.Return(n));
-        }
-        else
-        {
-            var mask = (uint)((1 << width) - 1);
-            return new(context.Return((n >> field) & mask));
-        }
+        var mask = uint.MaxValue >> (32 - width);
+        return new(context.Return((n >> field) & mask));
     }
 
     public ValueTask<int> LRotate(
@@ -214,22 +188,9 @@ public sealed class BitwiseLibrary
         var x = context.GetArgument<double>(0);
         var disp = context.GetArgument<double>(1);
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, x);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, disp);
-
         var v = Bit32Helper.ToUInt32(x);
-        var a = (int)disp % 32;
-
-        if (a < 0)
-        {
-            v = (v >> -a) | (v << (32 + a));
-        }
-        else
-        {
-            v = (v << a) | (v >> (32 - a));
-        }
-        ;
-        return new(context.Return(v));
+        var a = (int)disp & 31;
+        return new(context.Return((v << a) | (v >> (32 - a))));
     }
 
     public ValueTask<int> LShift(
@@ -240,13 +201,10 @@ public sealed class BitwiseLibrary
         var x = context.GetArgument<double>(0);
         var disp = context.GetArgument<double>(1);
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, x);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, disp);
-
         var v = Bit32Helper.ToUInt32(x);
         var a = (int)disp;
 
-        if (Math.Abs(a) >= 32)
+        if (a <= -32 || a >= 32)
         {
             v = 0;
         }
@@ -272,26 +230,13 @@ public sealed class BitwiseLibrary
         var arg2 = context.GetArgument<double>(2);
         var arg3 = context.HasArgument(3) ? context.GetArgument<double>(3) : 1;
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, arg0);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, arg1);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 3, arg2);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 4, arg3);
-
         var n = Bit32Helper.ToUInt32(arg0);
         var v = Bit32Helper.ToUInt32(arg1);
         var field = (int)arg2;
         var width = (int)arg3;
 
-        Bit32Helper.ValidateFieldAndWidth(context.State, "replace", 2, field, width);
-        uint mask;
-        if (width == 32)
-        {
-            mask = 0xFFFFFFFF;
-        }
-        else
-        {
-            mask = (uint)((1 << width) - 1);
-        }
+        Bit32Helper.ValidateFieldAndWidth(context.State, "replace", 3, field, width);
+        var mask = uint.MaxValue >> (32 - width);
 
         v = v & mask;
         n = (n & ~(mask << field)) | (v << field);
@@ -306,22 +251,9 @@ public sealed class BitwiseLibrary
         var x = context.GetArgument<double>(0);
         var disp = context.GetArgument<double>(1);
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, x);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, disp);
-
         var v = Bit32Helper.ToUInt32(x);
-        var a = (int)disp % 32;
-
-        if (a < 0)
-        {
-            v = (v << -a) | (v >> (32 + a));
-        }
-        else
-        {
-            v = (v >> a) | (v << (32 - a));
-        }
-
-        return new(context.Return(v));
+        var a = (int)disp & 31;
+        return new(context.Return((v >> a) | (v << (32 - a))));
     }
 
     public ValueTask<int> RShift(
@@ -332,13 +264,10 @@ public sealed class BitwiseLibrary
         var x = context.GetArgument<double>(0);
         var disp = context.GetArgument<double>(1);
 
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 1, x);
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, disp);
-
         var v = Bit32Helper.ToUInt32(x);
         var a = (int)disp;
 
-        if (Math.Abs(a) >= 32)
+        if (a <= -32 || a >= 32)
         {
             v = 0;
         }

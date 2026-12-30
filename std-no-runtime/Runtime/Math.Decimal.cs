@@ -90,5 +90,12 @@ namespace System
         {
             throw new ArgumentException(SR.Format(SR.Argument_MinMaxValue, min, max));
         }
+
+        // Int128.Abs / Int128 negation (Int128.cs).
+        [DoesNotReturn]
+        internal static void ThrowNegateTwosCompOverflow()
+        {
+            throw new OverflowException(SR.Overflow_NegateTwosCompNum);
+        }
     }
 }

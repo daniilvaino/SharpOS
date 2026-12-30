@@ -414,6 +414,47 @@ public sealed class BytecodeBuilder : IDisposable
         );
     }
 
+    internal void EmitLdaThisNamedProperty(int nameIndex, int feedbackSlot) =>
+        EmitThisNamedProperty(
+            JsOpCode.LdaThisNamedProperty,
+            JsOpCode.LdaThisNamedPropertyWide,
+            nameIndex,
+            feedbackSlot
+        );
+
+    internal void EmitStaThisNamedProperty(int nameIndex, int feedbackSlot) =>
+        EmitThisNamedProperty(
+            JsOpCode.StaThisNamedProperty,
+            JsOpCode.StaThisNamedPropertyWide,
+            nameIndex,
+            feedbackSlot
+        );
+
+    private void EmitThisNamedProperty(
+        JsOpCode narrow,
+        JsOpCode wide,
+        int nameIndex,
+        int feedbackSlot
+    )
+    {
+        if ((uint)nameIndex <= byte.MaxValue && (uint)feedbackSlot <= byte.MaxValue)
+        {
+            Emit(narrow, (byte)nameIndex, (byte)feedbackSlot);
+            return;
+        }
+        if ((uint)nameIndex > ushort.MaxValue || (uint)feedbackSlot > ushort.MaxValue)
+            throw new InvalidOperationException(
+                "Named property operands exceed ushort operand capacity."
+            );
+        Emit(
+            wide,
+            (byte)nameIndex,
+            (byte)(nameIndex >> 8),
+            (byte)feedbackSlot,
+            (byte)(feedbackSlot >> 8)
+        );
+    }
+
     internal void EmitStaNamedProperty(int objectRegister, int nameIndex, int feedbackSlot)
     {
         if (
@@ -1459,6 +1500,32 @@ public struct OkojoNamedPropertyIcEntry
     public StaticNamedPropertyLayout? Shape;
     public SlotInfo SlotInfo;
     public int NameAtom;
+}
+
+/// <summary>
+/// Per-site polymorphic fallback ways behind the monomorphic named-property entries.
+/// Holds own-slot hits, one-level prototype data hits for loads, and validated
+/// add-property transitions for stores.
+/// </summary>
+internal struct OkojoPolymorphicNamedPropertyIcEntry
+{
+    internal const int Ways = 4;
+    internal const byte KindOwn = 1;
+    internal const byte KindPrototypeData = 2;
+    internal const byte KindTransition = 3;
+
+    public StaticNamedPropertyLayout? ReceiverShape;
+
+    // Load: the prototype holding the data property. Transition: receiver's prototype.
+    public JsObject? Holder;
+    public StaticNamedPropertyLayout? HolderShape;
+
+    // Transition: prototype of Holder (must end the chain) and the shape after adding.
+    public JsObject? Holder2;
+    public StaticNamedPropertyLayout? Holder2Shape;
+    public StaticNamedPropertyLayout? TransitionShape;
+    public SlotInfo SlotInfo;
+    public byte Kind;
 }
 
 public struct OkojoPrototypeNamedPropertyIcEntry

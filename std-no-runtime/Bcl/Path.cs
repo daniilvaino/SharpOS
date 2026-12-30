@@ -3,8 +3,9 @@
 // Written after dotnet/runtime System.Private.CoreLib Path.cs + Path.Unix.cs
 // (GetDirectoryNameOffset, GetFullPathInternal, RemoveRelativeSegments), not
 // a file-for-file port. Cuts:
-//   - No GetTempFileName, GetRelativePath, GetRandomFileName. Exists probes
-//     the file system, so it is the app tier's (sdk/Path.AppHost.cs).
+//   - No GetRelativePath. Exists and GetTempFileName ask the file system, so
+//     they are the app tier's (sdk/Path.AppHost.cs). GetRandomFileName is
+//     ported as is (Lua-CSharp's io.tmpfile).
 //   - Span overloads only for GetFileName and GetDirectoryName; Join,
 //     TrimEndingDirectorySeparator, EndsInDirectorySeparator, GetTempPath —
 //     release 0.1, for the archive ports.
@@ -235,6 +236,80 @@ namespace System.IO
             string? tmp = Environment.GetEnvironmentVariable("TMPDIR");
             if (string.IsNullOrEmpty(tmp)) return "/tmp/";
             return PathInternal.EnsureTrailingSeparator(tmp);
+        }
+
+        // GetRandomFileName and Populate83FileNameFromRandomBytes: ported from
+        // dotnet/runtime Path.cs (.NET 10, the fork), bodies verbatim.
+        // SharpOS cut: Interop.GetRandomBytes → RandomNumberGenerator.Fill, the
+        // source both tiers share (RDRAND through SystemRandom).
+        private const int KeyLength = 8;
+
+        /// <summary>
+        /// Returns a cryptographically strong random 8.3 string that can be
+        /// used as either a folder name or a file name.
+        /// </summary>
+        public static unsafe string GetRandomFileName()
+        {
+            byte* pKey = stackalloc byte[KeyLength];
+            System.Security.Cryptography.RandomNumberGenerator.Fill(new Span<byte>(pKey, KeyLength)); // SharpOS cut: Interop.GetRandomBytes
+
+            return string.Create(
+                    12, (IntPtr)pKey, (span, key) => // 12 == 8 + 1 (for period) + 3
+                         Populate83FileNameFromRandomBytes((byte*)key, KeyLength, span));
+        }
+
+        private static ReadOnlySpan<byte> Base32Char => "abcdefghijklmnopqrstuvwxyz012345"u8;
+
+        internal static unsafe void Populate83FileNameFromRandomBytes(byte* bytes, int byteCount, Span<char> chars)
+        {
+            // This method requires bytes of length 8 and chars of length 12.
+            System.Diagnostics.Debug.Assert(bytes != null);
+            System.Diagnostics.Debug.Assert(byteCount == 8, $"Unexpected {nameof(byteCount)}");
+            System.Diagnostics.Debug.Assert(chars.Length == 12, $"Unexpected {nameof(chars)}.Length");
+
+            byte b0 = bytes[0];
+            byte b1 = bytes[1];
+            byte b2 = bytes[2];
+            byte b3 = bytes[3];
+            byte b4 = bytes[4];
+
+            // write to chars[11] first in order to eliminate redundant bounds checks
+            chars[11] = (char)Base32Char[bytes[7] & 0x1F];
+
+            // Consume the 5 Least significant bits of the first 5 bytes
+            chars[0] = (char)Base32Char[b0 & 0x1F];
+            chars[1] = (char)Base32Char[b1 & 0x1F];
+            chars[2] = (char)Base32Char[b2 & 0x1F];
+            chars[3] = (char)Base32Char[b3 & 0x1F];
+            chars[4] = (char)Base32Char[b4 & 0x1F];
+
+            // Consume 3 MSB of b0, b1, MSB bits 6, 7 of b3, b4
+            chars[5] = (char)Base32Char[
+                    ((b0 & 0xE0) >> 5) |
+                    ((b3 & 0x60) >> 2)];
+
+            chars[6] = (char)Base32Char[
+                    ((b1 & 0xE0) >> 5) |
+                    ((b4 & 0x60) >> 2)];
+
+            // Consume 3 MSB bits of b2, 1 MSB bit of b3, b4
+            b2 >>= 5;
+
+            System.Diagnostics.Debug.Assert((b2 & 0xF8) == 0, "Unexpected set bits");
+
+            if ((b3 & 0x80) != 0)
+                b2 |= 0x08;
+            if ((b4 & 0x80) != 0)
+                b2 |= 0x10;
+
+            chars[7] = (char)Base32Char[b2];
+
+            // Set the file extension separator
+            chars[8] = '.';
+
+            // Consume the 5 Least significant bits of the remaining 3 bytes
+            chars[9] = (char)Base32Char[bytes[5] & 0x1F];
+            chars[10] = (char)Base32Char[bytes[6] & 0x1F];
         }
 
         public static string? GetFileNameWithoutExtension(string? path)
